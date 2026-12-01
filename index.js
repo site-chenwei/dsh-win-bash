@@ -103,7 +103,7 @@ export const Config = {
 const DESCRIPTION = [
   'Run a command in GNU bash (Git Bash / MSYS2) on Windows and return stdout/stderr. Bash syntax, not PowerShell ($VAR, $(cmd), \'...\' quoting).',
   '- Working directory: every call is a fresh shell that starts in the session workspace. Run `git status`, NEVER `cd D:/repo && git status`; pass `workdir` to run elsewhere.',
-  '- NEVER use this tool for file search, content search, or reading/writing/editing files when the glob, grep, read, edit, and write tools are available: no find, ls, `git ls-files`, grep/rg/`git grep` on any file or directory, file listings piped into grep, cat/head/tail/sed/awk on files, `> file`, `cat <<EOF > file`, or node -e/python -c file I/O. Fine: grep on output that is not a file or file list (`git log | grep fix`, `npm ls | grep x`), log redirects (`make > build.log 2>&1`), heredocs fed to a command (`git commit -F - <<\'EOF\'`).',
+  '- NEVER use this tool for file search, content search, or reading/writing/editing files when the glob, grep, read, edit, and write tools are available: no find, ls, `git ls-files`, grep/rg/`git grep` on any file or directory, file listings piped into grep, cat/head/tail/sed/awk on files, `> file`, `cat <<EOF > file`, or node -e/python -c file I/O (issue parallel glob/grep/read calls instead of chaining shell commands). Fine: log redirects (`make > build.log 2>&1`), heredocs fed to a command (`git commit -F - <<\'EOF\'`).',
   '- Foreground only: when `timeoutMs` expires the whole process tree is killed, so servers and watchers started here do not survive the call.',
   '- Output: long stdout/stderr keeps its tail and reports a `spillPath`; read that file with the read tool. Do not pipe into head/tail: without pipefail a pipeline returns its last command\'s exit code, so `npm test | tail` reports 0 even when tests fail.',
   '- Results: `[exit code: N]` is the command\'s own result, not a tool failure. `[CODE; effects: ...; retry: ...]` means the command produced no result; check `effects` before retrying.',
@@ -552,8 +552,11 @@ async function runCall(ctx, bash, settings, toolName, args, exec) {
       : [bash, '--', toBashPath(assertScript(source.scriptPath, cwd))]
     const result = await spawnBash(ctx, argv, cwd, timeoutMs, exec)
     if (source.command !== undefined && result.failure === undefined) {
-      const note = leadingCdNote(source.command, cwd, toolName)
-      if (note !== undefined) return { ...result, note }
+      const notes = [
+        leadingCdNote(source.command, cwd, toolName),
+        shellFileOpNote(source.command, toolName),
+      ].filter(Boolean)
+      if (notes.length > 0) return { ...result, note: notes.join(' ') }
     }
     return result
   } catch (error) {
@@ -612,6 +615,227 @@ function leadingCdNote(command, cwd, toolName) {
   }
   if (/(?:&&|;|\r?\n)\s*cd(?:\s|$)/.test(command)) return undefined
   return `avoid leading "cd ${target}" — ${toolName} starts in ${cwd}; pass workdir instead of prefixing command with cd.`
+}
+
+const NODE_FILE_IO_RE = /\b(?:readFile|readFileSync|writeFile|writeFileSync|readdir|readdirSync|globSync|createReadStream|createWriteStream|openSync)\b/
+const PYTHON_FILE_IO_RE = /\bopen\s*\(|\.(?:read_text|read_bytes|write_text|write_bytes|glob|rglob|iterdir)\s*\(|\bos\.(?:listdir|walk)\s*\(|\bglob\.glob\s*\(/
+
+/**
+ * Extract the pipeline-head segment of each top-level bash statement while
+ * ignoring quoted strings, backslash escapes, heredoc bodies, and downstream
+ * pipe stages (so `git log | grep fix` is not treated as a `grep` call).
+ * @param command - raw bash command string.
+ * @returns trimmed pipeline-head segments.
+ */
+function splitPipelineHeads(command) {
+  const heads = []
+  let current = ''
+  let inPipelineTail = false
+  let quote = ''
+  let pendingHeredocs = []
+  let skippingHeredoc = false
+
+  const flush = () => {
+    const trimmed = current.trim()
+    if (trimmed !== '') heads.push(trimmed)
+    current = ''
+    inPipelineTail = false
+  }
+
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]
+
+    if (skippingHeredoc) {
+      const nl = command.indexOf('\n', i)
+      const end = nl === -1 ? command.length : nl
+      const line = command.slice(i, end).replace(/\r$/, '').trim()
+      if (line === pendingHeredocs[0]) {
+        pendingHeredocs.shift()
+        if (pendingHeredocs.length === 0) skippingHeredoc = false
+      }
+      if (nl === -1) break
+      i = nl
+      continue
+    }
+
+    if (quote === "'") {
+      if (ch === "'") quote = ''
+      if (!inPipelineTail) current += ch
+      continue
+    }
+
+    if (quote === '"') {
+      if (ch === '\\' && i + 1 < command.length) {
+        if (!inPipelineTail) current += ch + command[i + 1]
+        i++
+        continue
+      }
+      if (ch === '"') quote = ''
+      if (!inPipelineTail) current += ch
+      continue
+    }
+
+    if (ch === '\\' && i + 1 < command.length) {
+      if (!inPipelineTail) current += ch + command[i + 1]
+      i++
+      continue
+    }
+
+    if (ch === "'" || ch === '"') {
+      quote = ch
+      if (!inPipelineTail) current += ch
+      continue
+    }
+
+    if (ch === '<' && command[i + 1] === '<' && command[i + 2] !== '<') {
+      const rest = command.slice(i)
+      const match = /^<<-?\s*(?:'([^'\r\n]+)'|"([^"\r\n]+)"|([A-Za-z_][A-Za-z0-9_-]*))/.exec(rest)
+      if (match !== null) {
+        pendingHeredocs.push(match[1] ?? match[2] ?? match[3])
+        if (!inPipelineTail) current += match[0]
+        i += match[0].length - 1
+        continue
+      }
+    }
+
+    if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && command[i + 1] === '\n') i++
+      flush()
+      if (pendingHeredocs.length > 0) skippingHeredoc = true
+      continue
+    }
+
+    if (ch === ';') {
+      flush()
+      continue
+    }
+
+    if ((ch === '&' && command[i + 1] === '&') || (ch === '|' && command[i + 1] === '|')) {
+      flush()
+      i++
+      continue
+    }
+
+    if (ch === '|') {
+      inPipelineTail = true
+      continue
+    }
+
+    if (!inPipelineTail) current += ch
+  }
+
+  flush()
+  return heads
+}
+
+/**
+ * Strip leading subshell/group braces and `VAR=value` assignments from a
+ * pipeline-head segment so `LC_ALL=C cat file` resolves to `cat file`.
+ * @param segment - pipeline-head segment.
+ * @returns command starting at the executable token.
+ */
+function stripLeadingAssignments(segment) {
+  let text = segment.replace(/^[({\s]+/, '').trimStart()
+  while (true) {
+    const match = /^[A-Za-z_][A-Za-z0-9_]*=(?:"(?:\\.|[^"])*"|'(?:[^']*)'|\S*)\s+/.exec(text)
+    if (match === null) break
+    text = text.slice(match[0].length).trimStart()
+  }
+  return text
+}
+
+/**
+ * Check whether an unquoted substring appears in a pipeline-head segment.
+ * @param segment - pipeline-head segment.
+ * @param token - literal token to search for outside quotes.
+ * @returns true when found unquoted.
+ */
+function hasUnquotedToken(segment, token) {
+  let quote = ''
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i]
+    if (quote === "'") {
+      if (ch === "'") quote = ''
+      continue
+    }
+    if (quote === '"') {
+      if (ch === '\\') { i++; continue }
+      if (ch === '"') quote = ''
+      continue
+    }
+    if (ch === '\\') { i++; continue }
+    if (ch === "'" || ch === '"') { quote = ch; continue }
+    if (segment.startsWith(token, i)) return true
+  }
+  return false
+}
+
+/**
+ * Classify one pipeline-head command when it performs file search, listing,
+ * reading, or interpreter file I/O that belongs to the dedicated tools.
+ * @param rawSegment - pipeline-head segment.
+ * @returns `{ cmd, tool }` when matched, or `undefined`.
+ */
+function detectShellFileOp(rawSegment) {
+  const segment = stripLeadingAssignments(rawSegment)
+  if (segment === '') return undefined
+
+  const listMatch = /^(ls|find)(?:\s|$)/.exec(segment)
+  if (listMatch !== null) return { cmd: listMatch[1], tool: 'glob' }
+  if (/^git(?:\s+(?:-[Cc]\s+\S+|--no-pager))*\s+ls-files(?:\s|$)/.test(segment)) {
+    return { cmd: 'git ls-files', tool: 'glob' }
+  }
+
+  const grepMatch = /^(grep|egrep|fgrep|rg)(?:\s|$)/.exec(segment)
+  if (grepMatch !== null) return { cmd: grepMatch[1], tool: 'grep' }
+  if (/^git(?:\s+(?:-[Cc]\s+\S+|--no-pager))*\s+grep(?:\s|$)/.test(segment)) {
+    return { cmd: 'git grep', tool: 'grep' }
+  }
+
+  if (/^cat(?:\s|$)/.test(segment)) {
+    const hasHeredoc = hasUnquotedToken(segment, '<<')
+    const hasRedirect = hasUnquotedToken(segment, '>')
+    if (hasHeredoc && !hasRedirect) return undefined
+    return { cmd: 'cat', tool: hasHeredoc && hasRedirect ? 'write' : 'read' }
+  }
+  const readMatch = /^(head|tail)(?:\s|$)/.exec(segment)
+  if (readMatch !== null) return { cmd: readMatch[1], tool: 'read' }
+  if (/^sed(?:\s|$)/.test(segment)) {
+    return { cmd: 'sed', tool: /\s-i(?:\S*|\s|$)/.test(segment) ? 'edit' : 'read' }
+  }
+  if (/^awk(?:\s|$)/.test(segment)) return { cmd: 'awk', tool: 'read' }
+
+  if (/^node(?:\.exe)?\s+(?:.*?\s)?(?:-[ep]|--eval|--print)(?:\s|$)/i.test(segment) && NODE_FILE_IO_RE.test(segment)) {
+    return { cmd: 'node -e', tool: 'read/write/glob' }
+  }
+  if (/^(?:python3?|py)(?:\.exe)?\s+(?:.*?\s)?-c(?:\s|$)/i.test(segment) && PYTHON_FILE_IO_RE.test(segment)) {
+    return { cmd: 'python -c', tool: 'read/write/glob' }
+  }
+
+  return undefined
+}
+
+/**
+ * Build a non-blocking soft reminder when a bash command uses shell utilities
+ * or inline interpreter I/O for file search, listing, or reading/editing.
+ * @param command - raw bash command string.
+ * @param toolName - registered name.
+ * @returns note text, or `undefined` when no reminder applies.
+ */
+function shellFileOpNote(command, toolName) {
+  const cmds = new Set()
+  const tools = new Set()
+  for (const segment of splitPipelineHeads(command)) {
+    const match = detectShellFileOp(segment)
+    if (match === undefined) continue
+    cmds.add(match.cmd)
+    for (const tool of match.tool.split('/')) tools.add(tool)
+  }
+  if (cmds.size === 0) return undefined
+  const cmdList = [...cmds].map(cmd => `"${cmd}"`).join(', ')
+  const toolList = [...tools].join('/')
+  const noun = tools.size === 1 ? 'tool' : 'tools'
+  return `avoid ${cmdList} in ${toolName} — use the ${toolList} ${noun} instead (issue parallel tool calls for multiple paths or patterns).`
 }
 
 /**
@@ -1026,8 +1250,8 @@ function guidance(toolName, settings) {
     `### \`${toolName}\` on Windows`,
     '',
     `\`${toolName}\` runs GNU bash (Git Bash / MSYS2) over the Windows filesystem, in \`danger-full-access\` sessions only.`,
-    `- Use \`${toolName}\` for builds, tests, git, package managers, make, shell scripts, and other CLI tools.`,
-    `- Finding, reading, and changing files: use the glob, grep, read, edit, and write tools. NEVER use \`${toolName}\` for that (including \`ls\`, \`find\`, \`grep\`, \`rg\`, \`git grep\`, \`git ls-files | grep\`, \`cat\`/\`sed\`/\`awk\`, or \`node -e\`/\`python -c\` file I/O).`,
+    `- NEVER use \`${toolName}\` to list directories, search files/content, or read/edit/write files — use \`glob\`, \`grep\`, \`read\`, \`edit\`, and \`write\` instead. To inspect multiple paths or patterns, issue parallel \`glob\`/\`grep\`/\`read\` calls rather than chaining \`ls\`/\`find\`/\`grep\`/\`rg\`/\`git grep\`/\`git ls-files\`/\`cat\`/\`sed\`/\`awk\` or running \`node -e\`/\`python -c\` (\`fs.readFile\`, \`open()\`, etc.).`,
+    `- Only use \`${toolName}\` for tasks without a dedicated tool: builds, tests, git operations, package managers, make, and running project scripts.`,
     '- MSYS paths: native Windows programs (`node`, `python`, `cmd`, etc.) do not understand `/d/repo`; pass relative paths or `D:/repo`, and quote paths with spaces. Prefix `MSYS_NO_PATHCONV=1` when passing slash-prefixed arguments to native binaries (`cmd /c`, `openssl -subj /CN=...`, `docker -v`).',
   ]
   if (settings.extraGuidance !== '') lines.push('', settings.extraGuidance)

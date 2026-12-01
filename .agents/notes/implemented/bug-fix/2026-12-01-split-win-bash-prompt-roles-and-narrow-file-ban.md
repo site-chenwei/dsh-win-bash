@@ -36,4 +36,5 @@ guidance 本来就在 `apply()` 动态生成，放那里零改签名。但 `scri
 
 - **收益**：`DESCRIPTION` 由 1815 字符降到 1430，guidance 去掉与工具契约重复的四条；禁令边界更清楚，临时脚本首次就能落在可用路径；回退名下软提醒名称正确。
 - **代价**：放行清单让「重定向写文件」与「日志重定向」的边界依赖模型判断，仍属提示词引导而非硬拦截；`cd` 禁令出现次数减少，若实测回潮需回看 [禁用 Shell 文件操作](2026-12-01-forbid-shell-file-ops-in-win-bash-prompt.md) 中强化 `cd` 禁令的原始动机。
+- **后续部分取代**：`DESCRIPTION` 已移除 `Fine: grep` 正面示例、`guidance()` 已去掉 `pwsh` 优先级对比并将文件禁令前置强化，同时新增运行期非阻塞 `[note: ...]` 提醒，详见 [强化 win_bash 文件禁令并增加运行期非阻塞提醒](2026-12-01-reinforce-file-op-ban-and-add-soft-note.md)；本篇关于职责边界、`NEVER use this tool for file search` 跨包匹配契约、`script_path` 临时目录示例与回退名修复仍然成立。
 - **验证**：`npm test` 断言 `DESCRIPTION` 保留跨包匹配字样、按对象禁 `grep`/`rg`/`git grep` 且不再出现 `grep -r`、放行示例存在；guidance 含 `NEVER use <tool> for that` 且不再出现 `cd <dir>`/`head`/`spillPath`/`script_path`/`Foreground`；`script_path` 描述含临时目录示例；回退名 `bash` 下软提醒使用 `bash`。未在真实 Windows + DSH 会话中观测模型行为变化。

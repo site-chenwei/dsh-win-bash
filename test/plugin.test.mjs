@@ -271,7 +271,9 @@ test('the definition exposes one model-facing text block', () => {
   // dsh-default-overrides' discourageShellFileOps keys on this phrase to avoid a second, broader ban.
   assert.match(tool.description, /NEVER use this tool for file search/)
   assert.match(tool.description, /node -e\/python -c file I\/O/)
-  assert.match(tool.description, /`git log \| grep fix`/)
+  assert.doesNotMatch(tool.description, /Fine: grep/)
+  assert.match(tool.description, /parallel glob\/grep\/read/)
+  assert.match(tool.description, /make > build\.log 2>&1/)
   assert.match(tool.description, /grep\/rg\/`git grep` on any file or directory/)
   assert.match(tool.description, /file listings piped into grep/)
   assert.doesNotMatch(tool.description, /grep -r/)
@@ -361,7 +363,10 @@ test('apply registers the tool and publishes the guidance section', async () => 
   assert.match(seen.sections[0].text, /^### `win_bash` on Windows/)
   assert.match(seen.sections[0].text, /`win_bash` runs GNU bash .* in `danger-full-access` sessions only\./)
   assert.doesNotMatch(seen.sections[0].text, /\bpwsh\b/)
-  assert.match(seen.sections[0].text, /write tools\. NEVER use `win_bash` for that \(including `ls`, `find`, `grep`, `rg`, `git grep`, `git ls-files \| grep`, `cat`\/`sed`\/`awk`, or `node -e`\/`python -c` file I\/O\)/)
+  assert.match(seen.sections[0].text, /NEVER use `win_bash` to list directories, search files\/content, or read\/edit\/write files/)
+  assert.match(seen.sections[0].text, /parallel `glob`\/`grep`\/`read`/)
+  assert.match(seen.sections[0].text, /fs\.readFile/)
+  assert.match(seen.sections[0].text, /Only use `win_bash` for tasks without a dedicated tool/)
   // Tool-local rules live in the description only; the section must not repeat them.
   assert.doesNotMatch(seen.sections[0].text, /cd <dir>|head|spillPath|script_path|Foreground/)
 })
@@ -415,15 +420,17 @@ test('a taken win_bash name falls back to bash and the guidance follows it', asy
   assert.match(seen.sections[0].text, /^### `bash` on Windows/)
   assert.doesNotMatch(seen.sections[0].text, /\bpwsh\b/)
   assert.match(seen.sections[0].text, /`bash` runs GNU bash/)
-  assert.match(seen.sections[0].text, /NEVER use `bash` for that/)
+  assert.match(seen.sections[0].text, /NEVER use `bash` to list directories/)
 
   const tool = seen.registrations[0]
   const realStat = fs.statSync
   fs.statSync = () => ({ isDirectory: () => true, isFile: () => true })
   try {
-    const result = await createDefinition(stubContext('danger-full-access', () => handleFor({ exitCode: 0, signal: null })), BASH, SETTINGS, tool.name)
-      .execute({ command: 'cd C:/ws && git status' }, { signal: SIGNAL, agent: {} })
-    assert.match(result.note, /— bash already runs in C:\\ws/)
+    const def = createDefinition(stubContext('danger-full-access', () => handleFor({ exitCode: 0, signal: null })), BASH, SETTINGS, tool.name)
+    const cdResult = await def.execute({ command: 'cd C:/ws && git status' }, { signal: SIGNAL, agent: {} })
+    assert.match(cdResult.note, /— bash already runs in C:\\ws/)
+    const fileOpResult = await def.execute({ command: 'grep foo a.js' }, { signal: SIGNAL, agent: {} })
+    assert.match(fileOpResult.note, /^avoid "grep" in bash — use the grep tool instead/)
   } finally {
     fs.statSync = realStat
   }
@@ -737,7 +744,7 @@ test('leading cd commands attach a non-blocking soft reminder without changing s
     { command: '(cd sub && npm test)' },
     { command: 'cd a && npm test && cd ../b && npm test' },
     { command: 'cd "$DIR" && npm test' },
-    { command: 'cd ~/proj && ls' },
+    { command: 'cd ~/proj && git status' },
     { command: 'cd sub || exit 1' },
     { command: 'cd - && pwd' },
     { script_path: 'scripts/run.sh' },
@@ -754,6 +761,70 @@ test('leading cd commands attach a non-blocking soft reminder without changing s
   const failed = await executeWithoutWindows(
     () => handleFor(new Error('stream broke')),
     { command: 'cd C:/ws && git status' },
+  )
+  assert.equal(failed.failure.code, 'SUBPROCESS_ERROR')
+  assert.equal(failed.note, undefined)
+})
+
+test('shell file-op commands attach a non-blocking soft reminder without false positives', async () => {
+  const triggerCases = [
+    ['ls common packages helpers;echo ---;ls -a packages', /^avoid "ls" in win_bash — use the glob tool instead/],
+    ['find . -name "*.ts"', /^avoid "find" in win_bash — use the glob tool instead/],
+    ['git ls-files | grep foo', /^avoid "git ls-files" in win_bash — use the glob tool instead/],
+    ['grep -rn foo src/', /^avoid "grep" in win_bash — use the grep tool instead/],
+    ['rg bar', /^avoid "rg" in win_bash — use the grep tool instead/],
+    ['git -C repo grep foo', /^avoid "git grep" in win_bash — use the grep tool instead/],
+    ['LC_ALL=C cat a.js', /^avoid "cat" in win_bash — use the read tool instead/],
+    ['head -n 20 a.js', /^avoid "head" in win_bash — use the read tool instead/],
+    ['sed -i "s/a/b/" a.js', /^avoid "sed" in win_bash — use the edit tool instead/],
+    ['cat <<\'EOF\' > out.txt\nhi\nEOF', /^avoid "cat" in win_bash — use the write tool instead/],
+    ['node -e "console.log(fs.readFileSync(\'a.js\',\'utf8\'))"', /^avoid "node -e" in win_bash — use the read\/write\/glob tools instead/],
+    ['python3 -c "print(open(\'a.txt\').read())"', /^avoid "python -c" in win_bash — use the read\/write\/glob tools instead/],
+  ]
+  for (const [command, expected] of triggerCases) {
+    const result = await executeWithoutWindows(
+      () => handleFor({ exitCode: 0, signal: null }),
+      { command },
+    )
+    assert.equal(result.status, 'completed', command)
+    assert.equal(result.exitCode, 0, command)
+    assert.match(result.note, expected, command)
+    assert.match(renderResult(result), /\[exit code: 0\]\n\[note: avoid /, command)
+  }
+
+  const combined = await executeWithoutWindows(
+    () => handleFor({ exitCode: 0, signal: null }),
+    { command: 'cd C:/ws && grep foo a.js' },
+  )
+  assert.equal(combined.status, 'completed')
+  assert.match(combined.note, /redundant "cd C:\/ws" .* avoid "grep" in win_bash — use the grep tool instead/)
+  assert.match(renderResult(combined), /\[exit code: 0\]\n\[note: redundant .* avoid "grep"/)
+
+  const skippedCases = [
+    { command: 'git status' },
+    { command: 'git log --oneline | grep fix' },
+    { command: 'npm ls | grep react' },
+    { command: 'npm test | grep FAIL' },
+    { command: 'make > build.log 2>&1' },
+    { command: 'git commit -m "fix: avoid ls; grep"' },
+    { command: 'git commit -F - <<\'EOF\'\nmention ls\ngrep foo\nEOF' },
+    { command: 'cat <<\'EOF\' | jq .\n{}\nEOF' },
+    { command: 'node -e "console.log(process.version)"' },
+    { command: 'python -c "import sys; print(sys.version)"' },
+    { script_path: 'scripts/run.sh' },
+  ]
+  for (const args of skippedCases) {
+    const result = await executeWithoutWindows(
+      () => handleFor({ exitCode: 0, signal: null }),
+      args,
+    )
+    assert.equal(result.status, 'completed', JSON.stringify(args))
+    assert.equal(result.note, undefined, JSON.stringify(args))
+  }
+
+  const failed = await executeWithoutWindows(
+    () => handleFor(new Error('stream broke')),
+    { command: 'grep foo a.js' },
   )
   assert.equal(failed.failure.code, 'SUBPROCESS_ERROR')
   assert.equal(failed.note, undefined)
