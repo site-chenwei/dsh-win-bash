@@ -269,9 +269,9 @@ test('the definition exposes one model-facing text block', () => {
   assert.equal(tool.name, 'win_bash')
   assert.equal(tool.description.includes('grep/sed/awk/find'), false)
   assert.match(tool.description, /NEVER use it for file search/)
-  assert.match(tool.description, /omit `cd <workspace> &&`/)
+  assert.match(tool.description, /NEVER prefix `command` with `cd <dir> &&`/)
   assert.match(tool.description, /do not pipe commands.*into head or tail/)
-  assert.equal(typeof tool.parameters.properties.command, 'object')
+  assert.match(tool.parameters.properties.command.description, /NEVER start with `cd <dir> &&`/)
   const blocks = tool.output.render({}, {
     status: 'completed',
     exitCode: 0,
@@ -349,7 +349,7 @@ test('apply registers the tool and publishes the guidance section', async () => 
   assert.equal(seen.sections[0].interpolate, false)
   assert.equal(seen.sections[0].text.includes('grep/sed/awk/find'), false)
   assert.match(seen.sections[0].text, /NEVER use `win_bash` for file search/)
-  assert.match(seen.sections[0].text, /Omit `cd <workspace> &&`/)
+  assert.match(seen.sections[0].text, /NEVER prefix `command` with `cd <dir> &&`/)
   assert.match(seen.sections[0].text, /Do not pipe commands.*into `head`\/`tail`/)
   assert.match(seen.sections[0].text, /script_path/)
   assert.match(seen.sections[0].text, /Foreground only/)
@@ -680,4 +680,57 @@ test('dynamic schema, prompts, unavailable message, and apply warnings stay cons
   await onFakeWindows(() => apply(missingCtx, { bashPath: 'C:\\missing\\bash.exe' }), false)
   assert.match(missingSeen.sections[0].text, /^### win_bash is unavailable on this host/)
   assert.match(missingSeen.sections[0].text, /did not register `win_bash`/)
+})
+
+
+test('leading cd commands attach a non-blocking soft reminder without changing status', async () => {
+  const redundantCases = [
+    'cd C:/ws && git status',
+    'cd /c/ws && git status',
+    'cd "C:\\ws"; pwd',
+    'cd .\ngit status',
+  ]
+  for (const command of redundantCases) {
+    const result = await executeWithoutWindows(
+      () => handleFor({ exitCode: 0, signal: null }),
+      { command },
+    )
+    assert.equal(result.status, 'completed')
+    assert.match(result.note, /^redundant "cd .*" — win_bash already runs in C:\\ws/)
+    assert.match(renderResult(result), /\[exit code: 0\]\n\[note: redundant/)
+  }
+
+  const otherDir = await executeWithoutWindows(
+    () => handleFor({ exitCode: 0, signal: null }),
+    { command: 'cd sub && npm test' },
+  )
+  assert.equal(otherDir.status, 'completed')
+  assert.match(otherDir.note, /^avoid leading "cd sub" — win_bash starts in C:\\ws; pass workdir/)
+  assert.match(renderResult(otherDir), /\[note: avoid leading "cd sub"/)
+
+  const skippedCases = [
+    { command: 'git status' },
+    { command: '(cd sub && npm test)' },
+    { command: 'cd a && npm test && cd ../b && npm test' },
+    { command: 'cd "$DIR" && npm test' },
+    { command: 'cd ~/proj && ls' },
+    { command: 'cd sub || exit 1' },
+    { command: 'cd - && pwd' },
+    { script_path: 'scripts/run.sh' },
+  ]
+  for (const args of skippedCases) {
+    const result = await executeWithoutWindows(
+      () => handleFor({ exitCode: 0, signal: null }),
+      args,
+    )
+    assert.equal(result.status, 'completed')
+    assert.equal(result.note, undefined)
+  }
+
+  const failed = await executeWithoutWindows(
+    () => handleFor(new Error('stream broke')),
+    { command: 'cd C:/ws && git status' },
+  )
+  assert.equal(failed.failure.code, 'SUBPROCESS_ERROR')
+  assert.equal(failed.note, undefined)
 })

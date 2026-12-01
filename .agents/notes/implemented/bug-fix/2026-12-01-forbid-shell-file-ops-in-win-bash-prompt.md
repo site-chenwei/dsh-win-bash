@@ -13,7 +13,7 @@ Status: implemented
 在 `dsh-win-bash` 的 `DESCRIPTION` 与 `guidance()` 中做三项同步收紧（保持未发版的 `0.2.4`）：
 
 1. 移除对 `grep/sed/awk/find` 的正向推荐，改为聚焦构建、测试、git、包管理、Shell 脚本与 POSIX CLI 管道，并同步增加显式反向禁令：当会话存在 `glob`、`grep`、`read`、`edit`、`write` 等专用工具时，禁止使用 `win_bash` 执行 `find`、`ls`、`grep`、`rg`、`cat`、`head`、`tail`、`sed`、`awk` 或 `>`/heredoc 写文件（含以 `;`、`&&`、`|`、`echo` 拼接的复合查看命令）。
-2. 明确每次调用默认已在会话工作区启动，省略 `cd <workspace> &&`，仅在需要切换至其他目录时传 `workdir`。
+2. 将禁止 `cd <dir> &&` 提升至 `parameters.command.description`、`DESCRIPTION` 与 `guidance()` 的强禁令及正反例（同时在 `parameters.workdir.description` 呼应），并在 `OUTPUT_SCHEMA` 增加可选 `note` 字段：当 `command` 仍以 `cd <dir> &&` / `;` / 换行开头（排除 `~`、变量展开及多目录切换链）时照常执行，在 `renderResult` 末尾附带非阻塞 `[note: ...]` 软提醒以打破多轮上下文模仿。
 3. 明确依赖工具自带的末尾截断与 `spillPath` 机制，禁止将命令（尤其是构建、测试或 `git status`）通过管道送入 `head`/`tail`，以免掩盖失败退出码并截断关键输出。
 
 ## Alternatives considered
@@ -29,6 +29,10 @@ Status: implemented
 ### Why not 默认在 `bash -c` 中开启 `set -o pipefail`？
 
 在子进程启动前强制加上 `set -o pipefail` 可以防止 `cmd | head` 静默吞掉上游命令的失败退出码。但对合法使用管道只读前几行结果的命令（上游写入端因管道提前关闭收到 `SIGPIPE` 返回退出码 `141`），`pipefail` 会将其误判为整条命令失败（`status: 'failed'`），破坏正常 Unix 管道语义，因此不启用 `pipefail`，而是在提示词中禁止对构建/测试/`git status` 接 `head`/`tail`。
+
+### Why not 在运行期直接拒绝以 `cd <dir> &&` 开头的调用？
+
+直接返回 `INVALID_ARGUMENT` 拒跑可以 100% 强制纠偏，但首次误写会造成整次命令失败并强制多跑一轮重试，对单行内包含合法多目录切换或边界语法也容易带来不必要的摩擦；改为在保持调用成功的同时附带非阻塞 `[note: ...]` 软提醒，即可在不中断当前任务的前提下打破多轮上下文模仿。
 
 ## Consequences
 

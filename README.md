@@ -66,7 +66,7 @@ dsh-win-bash: registered "win_bash" -> C:\Program Files\Git\bin\bash.exe (well-k
 
 ## 工具行为
 
-- 每次调用是一个新 shell，默认直接在会话工作区启动，无需 `cd <workspace> &&`；切换目录用 `workdir` 参数。
+- 每次调用是一个新 shell，默认直接在会话工作区启动，严禁在 `command` 开头拼接 `cd <目录> &&` 或 `cd <目录>;`；切换目录用 `workdir` 参数。若仍以 `cd <目录> &&` / `;` 开头，命令照常执行但会在输出末尾附带非阻塞 `[note: ...]` 提醒以纠正后续轮次。
 - 仅用于构建、测试、git、包管理、Shell 脚本等 CLI 任务；**禁止**在存在 `glob`、`grep`、`read`、`edit`、`write` 时用它做文件检索、内容检索或读写文件（包括组合 `find`/`ls`/`grep`/`rg`/`cat`/`head`/`tail`/`sed`/`awk` 的单行命令）。
 - 路径优先用相对路径或正斜杠 Windows 路径（`D:/repo`），因为原生 Windows CLI（`node`、`python` 等）不识别 `/d/repo`；向原生程序传 `/` 开头参数时按需加 `MSYS_NO_PATHCONV=1`。
 - `workdir` 与 `script_path` 均接受 `D:/repo`、`/d/repo`、`/cygdrive/d/repo`、UNC 路径；相对路径分别按会话工作区与 `workdir` 解析。**无盘符的 `/tmp`、盘符相对路径 `D:child` 会被拒绝**，否则会静默落到别的盘上执行。

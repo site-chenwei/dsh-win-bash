@@ -97,7 +97,7 @@ const DESCRIPTION = [
   'Run a command in GNU bash (Git Bash / MSYS2) on Windows and return stdout/stderr. Not PowerShell: use bash syntax ($VAR, $(cmd), quoting, redirects).',
   '- Use for: builds, tests, git, package managers, shell scripts, make, and CLI tools. Use pwsh for Windows-native objects (registry, services, scheduled tasks, WMI/CIM, .NET).',
   '- NEVER use it for file search, content search, or reading/editing/writing files (no find, ls, grep, rg, cat, head, tail, sed, awk, or >/heredoc writes—including compound ;/&&/|/echo one-liners) when dedicated tools (glob, grep, read, edit, write) are available.',
-  '- Shell & paths: fresh shell per call starting in the session workspace—omit `cd <workspace> &&` and pass `workdir` only for another directory. Prefer relative paths or forward-slash Windows paths (`D:/repo`); quote paths with spaces. Verify resolved targets before delete or move.',
+  '- Working directory & paths: already starts in the session workspace (each call is an independent shell). NEVER prefix `command` with `cd <dir> &&` or `cd <dir>;` (e.g. run `git status`, not `cd D:/repo && git status`); pass `workdir` only when targeting another directory. Prefer relative paths or forward-slash Windows paths (`D:/repo`); quote paths with spaces. Verify resolved targets before delete or move.',
   '- Long or quoting-heavy scripts (heredocs, backslashes, nested quotes, non-ASCII): write to a file and pass `script_path`.',
   '- Execution & output: foreground only (no `run_in_background` or job id; servers/watchers hold until `timeoutMs`). Long output auto-truncates to its tail with a spill file path—do not pipe commands (especially builds, tests, or `git status`) into head or tail, which hides failing exit codes and drops critical lines. When truncated, inspect `spillPath` via `read` before treating output as complete.',
   '- Results & policy: `[exit code: N]` is a command result, not a tool failure; `[CODE; effects: ...; retry: ...]` means no command result exists (check `effects` before retrying). Runs in `danger-full-access` sessions only.',
@@ -144,6 +144,7 @@ const OUTPUT_SCHEMA = {
     stdout: STREAM_SCHEMA,
     stderr: STREAM_SCHEMA,
     failure: FAILURE_SCHEMA,
+    note: { type: 'string' },
   },
 }
 
@@ -173,7 +174,7 @@ function buildParameters(settings) {
       },
       command: {
         type: 'string',
-        description: 'Bash command or script line. Provide exactly one of command and script_path.',
+        description: 'Bash command or script line. NEVER start with `cd <dir> &&` or `cd <dir>;`—the shell already starts in workdir (session workspace by default); pass `workdir` to run in another directory. Provide exactly one of command and script_path.',
       },
       script_path: {
         type: 'string',
@@ -181,7 +182,7 @@ function buildParameters(settings) {
       },
       workdir: {
         type: 'string',
-        description: 'Working directory. Defaults to the session workspace. Accepts D:/repo, /d/repo, or a path relative to the session workspace; drive-less POSIX paths such as /tmp are rejected.',
+        description: 'Working directory. Defaults to the session workspace—omit for workspace commands, and pass this (instead of `cd ... &&`) when targeting another directory. Accepts D:/repo, /d/repo, or a relative path; drive-less POSIX paths such as /tmp are rejected.',
       },
       timeoutMs: {
         type: 'integer',
@@ -541,7 +542,12 @@ async function runCall(ctx, bash, settings, args, exec) {
     const argv = source.command !== undefined
       ? [bash, '-c', source.command]
       : [bash, '--', toBashPath(assertScript(source.scriptPath, cwd))]
-    return await spawnBash(ctx, argv, cwd, timeoutMs, exec)
+    const result = await spawnBash(ctx, argv, cwd, timeoutMs, exec)
+    if (source.command !== undefined && result.failure === undefined) {
+      const note = leadingCdNote(source.command, cwd)
+      if (note !== undefined) return { ...result, note }
+    }
+    return result
   } catch (error) {
     if (error instanceof CallArgumentError) return failure(refusal('INVALID_ARGUMENT', error.message), timeoutMs)
     if (error instanceof UnavailableError) {
@@ -556,6 +562,47 @@ async function runCall(ctx, bash, settings, args, exec) {
       nextAction: 'This is a plugin defect; do not repeat the same call unchanged.',
     }), timeoutMs)
   }
+}
+
+/**
+ * Detect a command starting with `cd <dir> && <rest>`, `cd <dir>; <rest>`, or
+ * `cd <dir>\n<rest>`. Returns the unquoted target directory or `undefined`.
+ * @param command - raw bash command string.
+ * @returns target directory string when matched.
+ */
+function detectLeadingCd(command) {
+  const match = /^\s*cd(?:\s+--)?\s+(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s;&|\r\n]+))\s*(?:&&|;|\r?\n)\s*\S/.exec(command)
+  if (match === null) return undefined
+  const target = (match[1] ?? match[2] ?? match[3] ?? '').trim()
+  if (target === '' || target === '-') return undefined
+  return target
+}
+
+/**
+ * Build a non-blocking soft reminder when a command starts with `cd <dir> &&`.
+ * Skips dynamic targets (`~`, `$`, backticks) and multi-directory chains where
+ * the initial `cd` is not redundant with `cwd`.
+ * @param command - raw bash command string.
+ * @param cwd - resolved execution directory.
+ * @returns note text, or `undefined` when no reminder applies.
+ */
+function leadingCdNote(command, cwd) {
+  const target = detectLeadingCd(command)
+  if (target === undefined || target.startsWith('~') || /[$`]/.test(target)) return undefined
+
+  let resolvedTarget
+  try {
+    resolvedTarget = resolveWindowsPath(target, cwd, 'workdir')
+  } catch {
+    resolvedTarget = undefined
+  }
+
+  const norm = p => p.replace(/[\\/]+$/, '').toLowerCase()
+  if (resolvedTarget !== undefined && norm(resolvedTarget) === norm(cwd)) {
+    return `redundant "cd ${target}" — win_bash already runs in ${cwd}; do not prefix future commands with cd.`
+  }
+  if (/(?:&&|;|\r?\n)\s*cd(?:\s|$)/.test(command)) return undefined
+  return `avoid leading "cd ${target}" — win_bash starts in ${cwd}; pass workdir instead of prefixing command with cd.`
 }
 
 /**
@@ -883,6 +930,7 @@ export function renderResult(value) {
   if (value.timedOut === true) parts.push(`[timed out after ${value.timeoutMs}ms; the whole process tree was stopped]`)
   if (typeof value.signal === 'string' && value.signal !== '') parts.push(`[killed by signal: ${value.signal}]`)
   if (typeof value.exitCode === 'number') parts.push(`[exit code: ${value.exitCode}]`)
+  if (typeof value.note === 'string' && value.note !== '') parts.push(`[note: ${value.note}]`)
   return parts.join('\n')
 }
 
@@ -971,7 +1019,7 @@ function guidance(toolName, settings) {
     `\`${toolName}\` runs GNU bash (Git Bash / MSYS2) over the Windows filesystem (\`danger-full-access\` sessions only); \`pwsh\` runs PowerShell.`,
     `- Use \`${toolName}\` for builds, tests, git, package managers, shell scripts, make, and CLI tools; use \`pwsh\` for Windows-native objects (registry, services, scheduled tasks, WMI/CIM, .NET).`,
     `- NEVER use \`${toolName}\` for file search, content search, or reading/editing/writing files (\`find\`, \`ls\`, \`grep\`, \`rg\`, \`cat\`, \`head\`, \`tail\`, \`sed\`, \`awk\`, or \`>\`/heredoc writes—including compound \`;\`/\`&&\`/\`|\`/\`echo\` one-liners) when dedicated tools (\`glob\`, \`grep\`, \`read\`, \`edit\`, \`write\`) are available.`,
-    `- Each \`${toolName}\` call starts in the session workspace. Omit \`cd <workspace> &&\`; pass \`workdir\` only for another directory.`,
+    `- Working directory: \`${toolName}\` already starts in the session workspace (independent shell per call). NEVER prefix \`command\` with \`cd <dir> &&\` or \`cd <dir>;\` (run \`git status\`, not \`cd D:/repo && git status\`); pass \`workdir\` only for another directory.`,
     '- Paths & MSYS gotchas: prefer relative paths or forward-slash Windows paths (`D:/repo`)—native Windows tools (`node`, `python`, etc.) do not understand `/d/repo` inside scripts or flags. Prefix `MSYS_NO_PATHCONV=1` when passing slash-prefixed flags to native binaries (e.g. `cmd /c`, `openssl -subj /CN=...`, `docker -v`).',
     '- Do not pipe commands (especially builds, tests, or `git status`) into `head`/`tail`—that hides non-zero exit codes and drops critical lines; rely on automatic tail truncation and inspect `spillPath` via `read` when truncated.',
     '- Use `script_path` for long or quoting-heavy scripts (heredocs, backslashes, nested quotes). Foreground only: no `run_in_background` or job id.',
