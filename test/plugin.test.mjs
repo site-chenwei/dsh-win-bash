@@ -7,9 +7,11 @@ import {
   apply,
   createDefinition,
   isWslBashLauncher,
+  pathCandidates,
   renderResult,
   resolveBash,
   resolveWorkdir,
+  wellKnownCandidates,
 } from '../index.js'
 
 const SIGNAL = new AbortController().signal
@@ -245,7 +247,7 @@ test('the terminal card carries the command, its description and the exit status
     description: 'Show repo status',
     cwd: 'D:/repo',
   })
-  assert.equal(tool.presentCall({ command: 'echo a\necho b' }).title, 'echo a')
+  assert.equal(tool.presentCall({ command: 'echo a\necho b' }).title, 'echo a ...')
   assert.equal(tool.presentCall({ script_path: 'C:\\repo\\build.sh', workdir: 'C:\\repo' }).title, 'bash C:\\repo\\build.sh')
   assert.equal(tool.presentCall({ workdir: 'D:/repo' }), undefined)
 
@@ -348,7 +350,7 @@ test('apply registers the tool and publishes the guidance section', async () => 
   assert.equal(seen.sections[0].text.includes('grep/sed/awk/find'), false)
   assert.match(seen.sections[0].text, /NEVER use `win_bash` for file search/)
   assert.match(seen.sections[0].text, /Omit `cd <workspace> &&`/)
-  assert.match(seen.sections[0].text, /do not pipe commands.*into `head`\/`tail`/)
+  assert.match(seen.sections[0].text, /Do not pipe commands.*into `head`\/`tail`/)
   assert.match(seen.sections[0].text, /script_path/)
   assert.match(seen.sections[0].text, /Foreground only/)
 })
@@ -412,4 +414,270 @@ test('the config schema accepts the documented shape and names typos', () => {
   assert.match(validate({ timeoutMs: '120000' }).issues[0].message, /must be a finite number/)
   assert.match(validate({ extraGuidance: 5 }).issues[0].message, /must be a string/)
   assert.match(validate('nope').issues[0].message, /config must be an object/)
+})
+
+
+test('resolveWorkdir handles MSYS drive roots and rejects non-string inputs', () => {
+  assert.equal(resolveWorkdir('/d', 'C:\\ws'), 'D:\\')
+  assert.equal(resolveWorkdir('/cygdrive/d', 'C:\\ws'), 'D:\\')
+  assert.throws(() => resolveWorkdir(123, 'C:\\ws'), /workdir must be a string/)
+  assert.throws(() => resolveWorkdir(null, 'C:\\ws'), /workdir must be a string/)
+})
+
+test('script_path resolves relative and MSYS paths, passes --, and validates paths safely', async () => {
+  const seenArgv = []
+  const okRelative = await executeWithoutWindows(
+    options => {
+      seenArgv.push(options.argv)
+      return handleFor({ exitCode: 0, signal: null })
+    },
+    { script_path: 'scripts/run.sh' },
+  )
+  assert.equal(okRelative.status, 'completed')
+  assert.deepEqual(seenArgv[0], [BASH, '--', 'C:/ws/scripts/run.sh'])
+
+  const okMsys = await executeWithoutWindows(
+    options => {
+      seenArgv.push(options.argv)
+      return handleFor({ exitCode: 0, signal: null })
+    },
+    { script_path: '/d/repo/run.sh' },
+  )
+  assert.equal(okMsys.status, 'completed')
+  assert.deepEqual(seenArgv[1], [BASH, '--', 'D:/repo/run.sh'])
+
+  const realStat = fs.statSync
+  fs.statSync = target => {
+    if (String(target).includes('locked.sh')) {
+      const err = new Error('permission denied')
+      err.code = 'EACCES'
+      throw err
+    }
+    return { isDirectory: () => true, isFile: () => true }
+  }
+  try {
+    const tool = createDefinition(stubContext('danger-full-access'), BASH, SETTINGS)
+    const driveless = await tool.execute({ script_path: '/tmp/run.sh' }, { signal: SIGNAL, agent: {} })
+    assert.equal(driveless.status, 'failed')
+    assert.equal(driveless.failure.code, 'INVALID_ARGUMENT')
+    assert.match(driveless.failure.message, /drive-less path/)
+
+    const driveRelative = await tool.execute({ script_path: 'D:run.sh' }, { signal: SIGNAL, agent: {} })
+    assert.equal(driveRelative.status, 'failed')
+    assert.equal(driveRelative.failure.code, 'INVALID_ARGUMENT')
+    assert.match(driveRelative.failure.message, /drive-relative/)
+
+    const denied = await tool.execute({ script_path: 'locked.sh' }, { signal: SIGNAL, agent: {} })
+    assert.equal(denied.status, 'failed')
+    assert.equal(denied.failure.code, 'INVALID_ARGUMENT')
+    assert.equal(denied.failure.effectState, 'none')
+    assert.match(denied.failure.message, /script_path is not accessible.*permission denied/)
+  } finally {
+    fs.statSync = realStat
+  }
+})
+
+test('strict argument types, fractional timeoutMs, and mixed unknown arguments are rejected', async () => {
+  const tool = createDefinition(stubContext('danger-full-access'), BASH, SETTINGS)
+  const cases = [
+    [{ command: 'echo hi', timeoutMs: 0.5 }, /timeoutMs must be a positive number/],
+    [{ command: 'echo hi', timeoutMs: '1000' }, /timeoutMs must be a positive number/],
+    [{ command: 'echo hi', workdir: 123 }, /workdir must be a string/],
+    [{ command: 'echo hi', description: 42 }, /description must be a string/],
+    [{ command: 123 }, /command must be a string/],
+    [{ script_path: 123 }, /script_path must be a string/],
+    [{ script_path: '   ' }, /script_path must not be empty/],
+    [{ command: 'echo hi', script_path: '' }, /exactly one/],
+    [{ command: 'echo hi', script_path: 123 }, /exactly one/],
+  ]
+  for (const [args, expected] of cases) {
+    const result = await tool.execute(args, { signal: SIGNAL, agent: {} })
+    assert.equal(result.status, 'failed')
+    assert.equal(result.failure.code, 'INVALID_ARGUMENT')
+    assert.match(result.failure.message, expected)
+  }
+
+  const mixedUnknown = await tool.execute(
+    { command: 'npm run dev', run_in_background: true, extra: 1 },
+    { signal: SIGNAL, agent: {} },
+  )
+  assert.match(mixedUnknown.failure.message, /foreground only/)
+  assert.match(mixedUnknown.failure.message, /accepted arguments: description, command, script_path, workdir, timeoutMs/)
+})
+
+test('sandboxPolicy is fail-closed when missing or returning undefined', async () => {
+  const noServiceCtx = {
+    subprocess: { spawn() { throw new Error('spawn must not run here') } },
+    get: name => (name === 'workingDirectory' ? { ensure: async () => 'C:\\ws' } : undefined),
+  }
+  const missingTool = createDefinition(noServiceCtx, BASH, SETTINGS)
+  const missingResult = await missingTool.execute({ command: 'echo hi' }, { signal: SIGNAL, agent: {} })
+  assert.equal(missingResult.status, 'failed')
+  assert.equal(missingResult.failure.code, 'EXECUTOR_UNAVAILABLE')
+  assert.equal(missingResult.failure.effectState, 'none')
+  assert.equal(missingResult.failure.retry, 'never')
+  assert.match(missingResult.failure.message, /sandboxPolicy service is unavailable/)
+
+  const unknownModeTool = createDefinition(stubContext(undefined), BASH, SETTINGS)
+  const unknownResult = await unknownModeTool.execute({ command: 'echo hi' }, { signal: SIGNAL, agent: {} })
+  assert.equal(unknownResult.status, 'failed')
+  assert.equal(unknownResult.failure.code, 'EXECUTOR_UNAVAILABLE')
+  assert.match(unknownResult.failure.message, /session sandbox is unknown/)
+})
+
+test('spawnBash handles timeout with exitCode 0, mid-flight cancel, readStream errors, and SHELL_ENV', async () => {
+  let capturedEnv
+  const timeoutResult = await executeWithoutWindows(
+    options => {
+      capturedEnv = options.env
+      return {
+        done: new Promise(resolve => {
+          options.signal.addEventListener('abort', () => resolve({ exitCode: 0, signal: null }), { once: true })
+        }),
+        collected: {
+          stdout: { readFrom: () => ({ text: 'partial\n', lossy: false }) },
+          stderr: { readFrom: () => ({ text: '', lossy: false }) },
+        },
+      }
+    },
+    { command: 'sleep 1', timeoutMs: 15 },
+  )
+  assert.equal(capturedEnv.GIT_TERMINAL_PROMPT, '0')
+  assert.equal(capturedEnv.LC_ALL, 'C.UTF-8')
+  assert.equal(timeoutResult.status, 'failed')
+  assert.equal(timeoutResult.timedOut, true)
+  assert.equal(timeoutResult.exitCode, 0)
+  const tool = createDefinition(stubContext('danger-full-access'), BASH, SETTINGS)
+  const meta = tool.output.presentationMeta({}, timeoutResult)
+  assert.deepEqual(meta, { terminal: { exitCode: null, signal: 'TIMEOUT' } })
+  assert.deepEqual(
+    tool.presentResult({}, { content: [{ type: 'text', text: renderResult(timeoutResult) }], isError: false, meta }),
+    { card: 'terminal', output: 'partial\n[timed out after 15ms; the whole process tree was stopped]\n[exit code: 0]', signal: 'TIMEOUT' },
+  )
+
+  for (const settle of [() => ({ exitCode: 1, signal: null }), () => Promise.reject(new Error('aborted'))]) {
+    const controller = new AbortController()
+    const realStat = fs.statSync
+    fs.statSync = () => ({ isDirectory: () => true, isFile: () => true })
+    try {
+      const cancelTool = createDefinition(
+        stubContext('danger-full-access', options => ({
+          done: new Promise((resolve, reject) => {
+            options.signal.addEventListener('abort', () => {
+              Promise.resolve().then(settle).then(resolve, reject)
+            }, { once: true })
+            queueMicrotask(() => controller.abort())
+          }),
+          collected: {
+            stdout: { readFrom: () => ({ text: 'so far\n', lossy: false }) },
+            stderr: { readFrom: () => ({ text: '', lossy: false }) },
+          },
+        })),
+        BASH,
+        SETTINGS,
+      )
+      const cancelled = await cancelTool.execute({ command: 'sleep 10' }, { signal: controller.signal, agent: {} })
+      assert.equal(cancelled.status, 'failed')
+      assert.equal(cancelled.timedOut, false)
+      assert.equal(cancelled.stdout.text, 'so far\n')
+      assert.equal(cancelled.failure.code, 'CANCELLED')
+      assert.equal(cancelled.failure.effectState, 'unknown')
+      assert.equal(cancelled.failure.retry, 'never')
+    } finally {
+      fs.statSync = realStat
+    }
+  }
+
+  const readErrorResult = await executeWithoutWindows(
+    () => ({
+      done: Promise.resolve({ exitCode: 0, signal: null }),
+      collected: {
+        stdout: { readFrom: () => { throw new Error('corrupt spill') } },
+        stderr: { readFrom: () => ({ text: '', lossy: false }) },
+      },
+    }),
+    { command: 'echo ok' },
+  )
+  assert.equal(readErrorResult.status, 'failed')
+  assert.equal(readErrorResult.failure.code, 'SUBPROCESS_ERROR')
+  assert.equal(readErrorResult.failure.effectState, 'unknown')
+  assert.match(readErrorResult.failure.message, /stdout read failed: corrupt spill/)
+})
+
+test('Windows candidate probing handles Scoop precedence, quoted PATH, Git\\cmd, and SysWOW64', () => {
+  const candidates = wellKnownCandidates({
+    SCOOP: 'D:\\Scoop',
+    ProgramData: 'D:\\ProgramData',
+    ProgramFiles: 'D:\\Program Files',
+  })
+  const realGitIdx = candidates.indexOf('D:\\Scoop\\apps\\git\\current\\bin\\bash.exe')
+  const shimIdx = candidates.indexOf('D:\\Scoop\\shims\\bash.exe')
+  assert.ok(realGitIdx >= 0 && shimIdx > realGitIdx)
+  assert.ok(candidates.includes('D:\\ProgramData\\chocolatey\\bin\\bash.exe'))
+
+  const fromPath = pathCandidates({
+    PATH: '"D:\\Git\\cmd";C:\\Tools\\bin;',
+  })
+  assert.deepEqual(fromPath, [
+    'D:\\Git\\cmd\\bash.exe',
+    'D:\\Git\\bin\\bash.exe',
+    'D:\\Git\\usr\\bin\\bash.exe',
+    'C:\\Tools\\bin\\bash.exe',
+  ])
+
+  assert.equal(isWslBashLauncher('C:\\Windows\\SysWOW64\\bash.exe', { windir: 'C:\\Windows' }, 'win32'), true)
+})
+
+test('dynamic schema, prompts, unavailable message, and apply warnings stay consistent', async () => {
+  const customTool = createDefinition(stubContext('danger-full-access'), BASH, {
+    bashPath: undefined,
+    timeoutMs: 300_000,
+    extraGuidance: '',
+  })
+  assert.equal(customTool.parameters.properties.timeoutMs.type, 'integer')
+  assert.match(customTool.parameters.properties.timeoutMs.description, /Defaults to 300000; capped at 600000/)
+  assert.match(customTool.parameters.properties.script_path.description, /drive-less POSIX paths/)
+  assert.match(customTool.description, /D:\/repo/)
+  assert.match(customTool.description, /spillPath/)
+
+  const warns = []
+  const seen = { registrations: [], sections: [] }
+  const ctx = {
+    logger: { info() {}, warn(msg) { warns.push(msg) } },
+    get: () => undefined,
+    effect(factory) { factory() },
+    tools: {
+      register(definition) {
+        seen.registrations.push(definition)
+        return () => {}
+      },
+    },
+    systemPrompt: {
+      getSectionOrder: () => 1000,
+      section(section) {
+        seen.sections.push(section)
+        return () => {}
+      },
+    },
+  }
+
+  await onFakeWindows(
+    () => apply(ctx, {
+      bashPath: 'C:\\msys64\\usr\\bin\\bash.exe',
+      timeoutMs: 0.5,
+      extraGuidance: 'Always run pnpm -r test.',
+    }),
+    true,
+  )
+  assert.match(seen.sections[0].text, /MSYS_NO_PATHCONV=1/)
+  assert.match(seen.sections[0].text, /D:\/repo/)
+  assert.match(seen.sections[0].text, /Always run pnpm -r test\./)
+  assert.ok(warns.some(msg => /ignored invalid timeoutMs 0\.5/.test(msg)))
+  assert.ok(warns.some(msg => /sandboxPolicy service is not registered/.test(msg)))
+  assert.ok(warns.some(msg => /resolved raw MSYS binary/.test(msg)))
+
+  const { ctx: missingCtx, seen: missingSeen } = recordingContext()
+  await onFakeWindows(() => apply(missingCtx, { bashPath: 'C:\\missing\\bash.exe' }), false)
+  assert.match(missingSeen.sections[0].text, /^### win_bash is unavailable on this host/)
+  assert.match(missingSeen.sections[0].text, /did not register `win_bash`/)
 })

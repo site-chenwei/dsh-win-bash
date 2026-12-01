@@ -5,5 +5,5 @@
       name: "@chenwei116057/dsh-win-bash"
       config:
         timeoutMs: 120000
-        # bashPath: D:\\tools\\Git\\bin\\bash.exe
+        # bashPath: 'D:\tools\Git\bin\bash.exe'
         # extraGuidance: ""

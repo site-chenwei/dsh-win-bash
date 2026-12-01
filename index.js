@@ -47,7 +47,8 @@ const SHELL_ENV = Object.freeze({
   NO_COLOR: '1',
   PAGER: 'cat',
   GIT_PAGER: 'cat',
-  LC_MESSAGES: 'C',
+  GIT_TERMINAL_PROMPT: '0',
+  LC_ALL: 'C.UTF-8',
 })
 
 /** Row-config keys this plugin accepts. A misspelled key is an error, not a no-op. */
@@ -93,17 +94,14 @@ export const Config = {
 }
 
 const DESCRIPTION = [
-  'Run a command in GNU bash (Git Bash / MSYS2) on Windows and return its stdout/stderr.',
-  'This is not PowerShell: use bash quoting, $VAR, $(command), pipes and redirects.',
-  'Each call is a fresh shell starting in the session workspace—omit `cd <workspace> &&` and pass workdir only for another directory. Relative workdir resolves against the session workspace; workdir accepts D:/repo or /d/repo. Inside the command use MSYS paths such as /d/repo, and quote paths that contain spaces.',
-  'For a script longer than a screen, or one containing heredocs, backslashes, nested quotes or non-ASCII text, write the file first and pass script_path instead of inlining it in command.',
-  'Foreground only: there is no run_in_background and no job id, so a server or watcher holds the call until timeoutMs.',
-  'Use this tool for builds, tests, git, package managers, shell scripts, make, and POSIX CLI pipelines. NEVER use it for file search, content search, or reading/editing files (no find, ls, grep, rg, cat, head, tail, sed, awk, or >/heredoc file writes—including compound ;/&&/|/echo one-liners) when dedicated tools like glob, grep, read, edit, or write are available. Use pwsh for Windows-native objects: registry, services, scheduled tasks, WMI/CIM, .NET APIs.',
-  'Long output is truncated automatically to its tail and saved to a spill file when available; do not pipe commands (especially builds, tests, or git status) into head or tail, which hides failing exit codes and drops critical lines. stdout and stderr text may be partial: check the truncation note before parsing them as complete, and treat the spill path as convenience, not as proof the stream was captured.',
-  'Exit status is reported as [exit code: N]; a non-zero code is a command result, not a tool failure. Verify resolved absolute targets before delete or move.',
-  'Runs only in danger-full-access sessions; other sessions get a refusal instead of an unconfined command.',
-  'A [CODE; effects: ...; retry: ...] line means no command result exists; read effects before retrying. Unknown parameters are rejected and named, never silently ignored.',
-].join(' ')
+  'Run a command in GNU bash (Git Bash / MSYS2) on Windows and return stdout/stderr. Not PowerShell: use bash syntax ($VAR, $(cmd), quoting, redirects).',
+  '- Use for: builds, tests, git, package managers, shell scripts, make, and CLI tools. Use pwsh for Windows-native objects (registry, services, scheduled tasks, WMI/CIM, .NET).',
+  '- NEVER use it for file search, content search, or reading/editing/writing files (no find, ls, grep, rg, cat, head, tail, sed, awk, or >/heredoc writes—including compound ;/&&/|/echo one-liners) when dedicated tools (glob, grep, read, edit, write) are available.',
+  '- Shell & paths: fresh shell per call starting in the session workspace—omit `cd <workspace> &&` and pass `workdir` only for another directory. Prefer relative paths or forward-slash Windows paths (`D:/repo`); quote paths with spaces. Verify resolved targets before delete or move.',
+  '- Long or quoting-heavy scripts (heredocs, backslashes, nested quotes, non-ASCII): write to a file and pass `script_path`.',
+  '- Execution & output: foreground only (no `run_in_background` or job id; servers/watchers hold until `timeoutMs`). Long output auto-truncates to its tail with a spill file path—do not pipe commands (especially builds, tests, or `git status`) into head or tail, which hides failing exit codes and drops critical lines. When truncated, inspect `spillPath` via `read` before treating output as complete.',
+  '- Results & policy: `[exit code: N]` is a command result, not a tool failure; `[CODE; effects: ...; retry: ...]` means no command result exists (check `effects` before retrying). Runs in `danger-full-access` sessions only.',
+].join('\n')
 
 const STREAM_SCHEMA = {
   type: 'object',
@@ -157,31 +155,40 @@ const OUTPUT_SCHEMA = {
  */
 const KNOWN_ARGUMENTS = ['description', 'command', 'script_path', 'workdir', 'timeoutMs']
 
-const PARAMETERS = {
-  type: 'object',
-  additionalProperties: false,
-  properties: {
-    description: {
-      type: 'string',
-      description: 'Clear active-voice description of this command, 5–10 words.',
+/**
+ * Build the parameter schema for the current settings so `timeoutMs` reflects the
+ * configured default rather than a hardcoded value.
+ * @param settings - normalized settings.
+ * @returns JSON Schema for tool parameters.
+ */
+function buildParameters(settings) {
+  const defaultTimeout = settings?.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  return {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      description: {
+        type: 'string',
+        description: 'Clear active-voice description of this command, 5–10 words.',
+      },
+      command: {
+        type: 'string',
+        description: 'Bash command or script line. Provide exactly one of command and script_path.',
+      },
+      script_path: {
+        type: 'string',
+        description: 'Path to an existing bash script (relative to workdir, D:/repo/run.sh, or /d/repo/run.sh; drive-less POSIX paths like /tmp/a.sh are rejected). Provide exactly one of command and script_path.',
+      },
+      workdir: {
+        type: 'string',
+        description: 'Working directory. Defaults to the session workspace. Accepts D:/repo, /d/repo, or a path relative to the session workspace; drive-less POSIX paths such as /tmp are rejected.',
+      },
+      timeoutMs: {
+        type: 'integer',
+        description: `Kill the command after this many milliseconds. Defaults to ${defaultTimeout}; capped at ${MAX_TIMEOUT_MS}.`,
+      },
     },
-    command: {
-      type: 'string',
-      description: 'Bash command or pipeline. Provide exactly one of command and script_path.',
-    },
-    script_path: {
-      type: 'string',
-      description: 'Windows path to an existing bash script. Provide exactly one of command and script_path.',
-    },
-    workdir: {
-      type: 'string',
-      description: 'Working directory. Defaults to the session workspace. Accepts D:/repo or /d/repo; a relative path resolves against the session workspace. Drive-less POSIX paths such as /tmp are rejected.',
-    },
-    timeoutMs: {
-      type: 'number',
-      description: 'Kill the command after this many milliseconds. Defaults to 120000; capped at 600000.',
-    },
-  },
+  }
 }
 
 /** Argument errors that are reported to the model as a clean refusal, not a crash. */
@@ -227,6 +234,13 @@ export function apply(ctx, config) {
   }
   if (toolName === undefined) return
 
+  if (ctx.get?.('sandboxPolicy') === undefined) {
+    ctx.logger?.warn?.('dsh-win-bash: sandboxPolicy service is not registered; calls will be refused until full access can be verified.')
+  }
+  if (/[\\/]usr[\\/]bin[\\/]bash\.exe$/i.test(resolved.file)) {
+    ctx.logger?.warn?.(`dsh-win-bash: resolved raw MSYS binary (${resolved.file}); non-login shells may lack /usr/bin ahead of System32 unless PATH is configured. Prefer Git\\bin\\bash.exe.`)
+  }
+
   ctx.effect(() => ctx.systemPrompt.section({
     name: 'dsh-win-bash:guidance',
     order: ctx.systemPrompt.getSectionOrder('TOOL_BASH'),
@@ -248,9 +262,13 @@ function normalizeSettings(config, ctx) {
   const timeoutMs = clampTimeout(raw.timeoutMs, ctx)
 
   let bashPath
-  if (raw.bashPath !== undefined && raw.bashPath !== null && raw.bashPath !== '') {
-    if (typeof raw.bashPath !== 'string') ctx.logger?.warn?.('dsh-win-bash: bashPath must be a string; ignoring it.')
-    else bashPath = raw.bashPath.trim()
+  if (raw.bashPath !== undefined && raw.bashPath !== null) {
+    if (typeof raw.bashPath !== 'string') {
+      ctx.logger?.warn?.('dsh-win-bash: bashPath must be a string; ignoring it.')
+    } else {
+      const trimmed = raw.bashPath.trim()
+      if (trimmed !== '') bashPath = trimmed
+    }
   }
 
   let extraGuidance = ''
@@ -267,12 +285,13 @@ function normalizeSettings(config, ctx) {
  */
 function clampTimeout(value, ctx) {
   if (value === undefined || value === null) return DEFAULT_TIMEOUT_MS
-  if (!Number.isFinite(value) || value <= 0) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || Math.floor(value) < 1) {
     ctx?.logger?.warn?.(`dsh-win-bash: ignored invalid timeoutMs ${JSON.stringify(value)}.`)
     return DEFAULT_TIMEOUT_MS
   }
-  const clamped = Math.min(Math.floor(value), MAX_TIMEOUT_MS)
-  if (clamped !== Math.floor(value)) {
+  const floored = Math.floor(value)
+  const clamped = Math.min(floored, MAX_TIMEOUT_MS)
+  if (clamped !== floored) {
     ctx?.logger?.warn?.(`dsh-win-bash: timeoutMs capped at ${MAX_TIMEOUT_MS}.`)
   }
   return clamped
@@ -287,8 +306,9 @@ function clampTimeout(value, ctx) {
  * @returns `{ file, source }` or `{ error }`.
  */
 export function resolveBash(settings = {}, env = process.env, platform = process.platform) {
-  if (typeof settings.bashPath === 'string' && settings.bashPath !== '') {
-    const file = path.win32.normalize(settings.bashPath)
+  const configured = typeof settings.bashPath === 'string' ? settings.bashPath.trim() : ''
+  if (configured !== '') {
+    const file = path.win32.normalize(configured)
     if (!isFile(file)) return { error: `bashPath is not an existing file: ${file}` }
     if (isWslBashLauncher(file, env, platform)) {
       return { error: `bashPath points at the WSL launcher, not Git Bash: ${file}` }
@@ -319,15 +339,17 @@ export function wellKnownCandidates(env = process.env) {
   const programFilesX86 = env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)'
   const localAppData = env.LOCALAPPDATA ?? env.LocalAppData ?? ''
   const userProfile = env.USERPROFILE ?? ''
+  const scoopRoot = env.SCOOP ?? (userProfile === '' ? '' : path.win32.join(userProfile, 'scoop'))
+  const programData = env.ProgramData ?? env.PROGRAMDATA ?? 'C:\\ProgramData'
 
   const candidates = [
     path.win32.join(programFiles, 'Git', 'bin', 'bash.exe'),
     path.win32.join(programFiles, 'Git', 'usr', 'bin', 'bash.exe'),
     path.win32.join(programFilesX86, 'Git', 'bin', 'bash.exe'),
     localAppData === '' ? '' : path.win32.join(localAppData, 'Programs', 'Git', 'bin', 'bash.exe'),
-    userProfile === '' ? '' : path.win32.join(userProfile, 'scoop', 'shims', 'bash.exe'),
-    userProfile === '' ? '' : path.win32.join(userProfile, 'scoop', 'apps', 'git', 'current', 'bin', 'bash.exe'),
-    'C:\\ProgramData\\chocolatey\\bin\\bash.exe',
+    scoopRoot === '' ? '' : path.win32.join(scoopRoot, 'apps', 'git', 'current', 'bin', 'bash.exe'),
+    scoopRoot === '' ? '' : path.win32.join(scoopRoot, 'shims', 'bash.exe'),
+    path.win32.join(programData, 'chocolatey', 'bin', 'bash.exe'),
     'C:\\tools\\msys64\\usr\\bin\\bash.exe',
     'C:\\msys64\\usr\\bin\\bash.exe',
   ]
@@ -335,16 +357,25 @@ export function wellKnownCandidates(env = process.env) {
 }
 
 /**
- * Read `PATH` for a Git for Windows bin directory.
+ * Read `PATH` for a Git for Windows bin directory (including sibling `..\bin`
+ * when only `Git\cmd` is on `PATH`).
  * @param env - environment to read.
  * @returns candidate executable paths.
  */
 export function pathCandidates(env = process.env) {
   const value = env.Path ?? env.PATH ?? ''
-  return dedupe(value.split(path.win32.delimiter)
-    .map(entry => entry.trim())
+  const entries = value.split(path.win32.delimiter)
+    .map(entry => entry.trim().replace(/^"+|"+$/g, '').trim())
     .filter(entry => entry !== '')
-    .map(entry => path.win32.join(entry, 'bash.exe')))
+  return dedupe(entries.flatMap(entry => {
+    const direct = path.win32.join(entry, 'bash.exe')
+    if (path.win32.basename(entry).toLowerCase() !== 'cmd') return [direct]
+    return [
+      direct,
+      path.win32.join(entry, '..', 'bin', 'bash.exe'),
+      path.win32.join(entry, '..', 'usr', 'bin', 'bash.exe'),
+    ]
+  }))
 }
 
 /**
@@ -360,15 +391,43 @@ export function isWslBashLauncher(file, env = process.env, platform = process.pl
   if (platform !== 'win32') return false
   const normalize = value => path.win32.normalize(value).replace(/[\\/]+$/, '').toLowerCase()
   const candidate = normalize(file)
-  const systemRoot = env.SystemRoot ?? env.SYSTEMROOT
+  const systemRoot = env.SystemRoot ?? env.SYSTEMROOT ?? env.windir ?? env.WINDIR
   if (typeof systemRoot === 'string' && systemRoot.trim() !== '') {
-    for (const relative of ['System32', 'Sysnative']) {
+    for (const relative of ['System32', 'Sysnative', 'SysWOW64']) {
       if (candidate === normalize(path.win32.join(systemRoot, relative, 'bash.exe'))) return true
     }
   }
   const aliasRoot = env.LOCALAPPDATA ?? env.LocalAppData
   return typeof aliasRoot === 'string' && aliasRoot.trim() !== ''
     && candidate === normalize(path.win32.join(aliasRoot, 'Microsoft', 'WindowsApps', 'bash.exe'))
+}
+
+/**
+ * Resolve one Windows path argument (`workdir` or `script_path`) against `cwd`.
+ * Accepts `D:/repo`, `/d/repo`, `/cygdrive/d/repo`, UNC paths, and relative
+ * paths; rejects drive-relative (`D:child`) and drive-less POSIX (`/tmp`).
+ * @param raw - trimmed path string.
+ * @param cwd - base Windows directory when `raw` is relative.
+ * @param field - parameter name for error messages.
+ * @returns normalized absolute Windows path.
+ */
+function resolveWindowsPath(raw, cwd, field) {
+  const candidate = toWindowsPath(raw)
+  if (/^[A-Za-z]:(?![\\/])/.test(candidate)) {
+    throw new CallArgumentError(`${field} is drive-relative: ${raw}. Use ${candidate[0].toUpperCase()}:\\... instead.`)
+  }
+  if (/^[\\/]/.test(candidate) && !candidate.startsWith('\\\\') && !/^[A-Za-z]:/.test(candidate)) {
+    throw new CallArgumentError(`${field} is a drive-less path: ${raw}. Use D:/repo or /d/repo.`)
+  }
+
+  const hasBase = typeof cwd === 'string' && cwd !== ''
+  if (!path.win32.isAbsolute(candidate)) {
+    if (!hasBase) {
+      throw new CallArgumentError(`${field} is relative and the session has no workspace directory: ${raw}`)
+    }
+    return path.win32.normalize(path.win32.resolve(cwd, candidate))
+  }
+  return path.win32.normalize(candidate)
 }
 
 /**
@@ -380,6 +439,9 @@ export function isWslBashLauncher(file, env = process.env, platform = process.pl
  * @returns an absolute Windows directory path.
  */
 export function resolveWorkdir(raw, cwd) {
+  if (raw !== undefined && typeof raw !== 'string') {
+    throw new CallArgumentError('workdir must be a string.')
+  }
   const value = typeof raw === 'string' ? raw.trim() : ''
   if (value === '') {
     if (typeof cwd !== 'string' || cwd === '') {
@@ -387,33 +449,19 @@ export function resolveWorkdir(raw, cwd) {
     }
     return path.win32.normalize(cwd)
   }
-
-  const candidate = toWindowsPath(value)
-  if (/^[A-Za-z]:(?![\\/])/.test(candidate)) {
-    throw new CallArgumentError(`workdir is drive-relative: ${value}. Use ${candidate[0].toUpperCase()}:\\... instead.`)
-  }
-  if (/^[\\/]/.test(candidate) && !candidate.startsWith('\\\\') && !/^[A-Za-z]:/.test(candidate)) {
-    throw new CallArgumentError(`workdir is a drive-less path: ${value}. Use D:/repo or /d/repo.`)
-  }
-
-  const hasSessionDir = typeof cwd === 'string' && cwd !== ''
-  if (!path.win32.isAbsolute(candidate)) {
-    if (!hasSessionDir) {
-      throw new CallArgumentError(`workdir is relative and the session has no workspace directory: ${value}`)
-    }
-    return path.win32.normalize(path.win32.resolve(cwd, candidate))
-  }
-  return path.win32.normalize(candidate)
+  return resolveWindowsPath(value, cwd, 'workdir')
 }
 
 /**
- * Convert an MSYS absolute path (`/d/repo`, `/cygdrive/d/repo`) to a drive path.
+ * Convert an MSYS absolute path (`/d`, `/d/repo`, `/cygdrive/d/repo`) to a drive path.
  * @param value - a path from the model.
  * @returns the drive form, or the input unchanged.
  */
 function toWindowsPath(value) {
   const match = /^\/(?:cygdrive\/)?([A-Za-z])(?=\/|$)/.exec(value)
-  return match === null ? value : `${match[1].toUpperCase()}:${value.slice(match[0].length)}`
+  if (match === null) return value
+  const rest = value.slice(match[0].length)
+  return `${match[1].toUpperCase()}:${rest === '' ? '/' : rest}`
 }
 
 /**
@@ -448,7 +496,7 @@ export function createDefinition(ctx, bash, settings, toolName = TOOL_NAME) {
   return {
     name: toolName,
     description: DESCRIPTION,
-    parameters: PARAMETERS,
+    parameters: buildParameters(settings),
     output: {
       schema: OUTPUT_SCHEMA,
       presentationMeta,
@@ -475,11 +523,11 @@ async function runCall(ctx, bash, settings, args, exec) {
   const requested = args !== null && typeof args === 'object' ? args.timeoutMs : undefined
   const timeoutMs = requested === undefined
     ? settings.timeoutMs
-    : (Number.isFinite(requested) && requested > 0
+    : (typeof requested === 'number' && Number.isFinite(requested) && Math.floor(requested) >= 1
       ? Math.min(Math.floor(requested), MAX_TIMEOUT_MS)
       : undefined)
   if (timeoutMs === undefined) {
-    return failure(refusal('INVALID_ARGUMENT', 'timeoutMs must be a positive number.'), settings.timeoutMs)
+    return failure(refusal('INVALID_ARGUMENT', 'timeoutMs must be a positive number (>= 1).'), settings.timeoutMs)
   }
   if (exec.signal?.aborted === true) {
     return failure(refusal('CANCELLED', 'the call was cancelled before it started.', { retry: 'never' }), timeoutMs)
@@ -492,7 +540,7 @@ async function runCall(ctx, bash, settings, args, exec) {
     const cwd = assertDirectory(resolveWorkdir(args.workdir, await sessionDirectory(ctx, exec)))
     const argv = source.command !== undefined
       ? [bash, '-c', source.command]
-      : [bash, toBashPath(assertScript(source.scriptPath, cwd))]
+      : [bash, '--', toBashPath(assertScript(source.scriptPath, cwd))]
     return await spawnBash(ctx, argv, cwd, timeoutMs, exec)
   } catch (error) {
     if (error instanceof CallArgumentError) return failure(refusal('INVALID_ARGUMENT', error.message), timeoutMs)
@@ -521,16 +569,23 @@ function assertKnownArguments(args) {
     throw new CallArgumentError('arguments must be an object.')
   }
   const unknown = Object.keys(args).filter(key => !KNOWN_ARGUMENTS.includes(key))
-  if (unknown.length === 0) return
-
-  let hint = `accepted arguments: ${KNOWN_ARGUMENTS.join(', ')}.`
-  if (unknown.includes('run_in_background')) {
-    hint = 'This tool runs in the foreground only and has no background mode.'
-  } else if (unknown.includes('sandbox_permissions') || unknown.includes('justification')) {
-    hint = 'This tool has no per-call permission arguments; the session policy decides whether it runs.'
+  if (unknown.length > 0) {
+    const hints = []
+    if (unknown.includes('run_in_background')) {
+      hints.push('This tool runs in the foreground only and has no background mode.')
+    } else if (unknown.includes('sandbox_permissions') || unknown.includes('justification')) {
+      hints.push('This tool has no per-call permission arguments; the session policy decides whether it runs.')
+    }
+    hints.push(`accepted arguments: ${KNOWN_ARGUMENTS.join(', ')}.`)
+    const label = unknown.length === 1 ? 'unknown argument' : 'unknown arguments'
+    throw new CallArgumentError(`${label}: ${unknown.join(', ')}. ${hints.join(' ')}`)
   }
-  const label = unknown.length === 1 ? 'unknown argument' : 'unknown arguments'
-  throw new CallArgumentError(`${label}: ${unknown.join(', ')}. ${hint}`)
+  if (args.description !== undefined && typeof args.description !== 'string') {
+    throw new CallArgumentError('description must be a string.')
+  }
+  if (args.workdir !== undefined && typeof args.workdir !== 'string') {
+    throw new CallArgumentError('workdir must be a string.')
+  }
 }
 
 /**
@@ -539,23 +594,36 @@ function assertKnownArguments(args) {
  * @returns exactly one source.
  */
 function readSource(args) {
-  const command = typeof args.command === 'string' ? args.command : undefined
-  const scriptPath = typeof args.script_path === 'string' && args.script_path.trim() !== ''
-    ? args.script_path.trim()
-    : undefined
-  if (command === undefined && scriptPath === undefined) {
+  const hasCommand = args.command !== undefined
+  const hasScript = args.script_path !== undefined
+  if (!hasCommand && !hasScript) {
     throw new CallArgumentError('provide command or script_path.')
   }
-  if (command !== undefined && scriptPath !== undefined) {
+  if (hasCommand && hasScript) {
     throw new CallArgumentError('provide exactly one of command and script_path, not both.')
   }
-  if (command !== undefined && command.trim() === '') throw new CallArgumentError('command must not be empty.')
-  if (command !== undefined && command.length > MAX_COMMAND_LENGTH) {
-    throw new CallArgumentError(
-      `command is ${command.length} characters; Windows rejects command lines over ${MAX_COMMAND_LENGTH}. `
-      + 'Write the script to a file and pass it as script_path.',
-    )
+
+  let command
+  if (hasCommand) {
+    if (typeof args.command !== 'string') throw new CallArgumentError('command must be a string.')
+    if (args.command.trim() === '') throw new CallArgumentError('command must not be empty.')
+    if (args.command.length > MAX_COMMAND_LENGTH) {
+      throw new CallArgumentError(
+        `command is ${args.command.length} characters; Windows rejects command lines over ${MAX_COMMAND_LENGTH}. `
+        + 'Write the script to a file and pass it as script_path.',
+      )
+    }
+    command = args.command
   }
+
+  let scriptPath
+  if (hasScript) {
+    if (typeof args.script_path !== 'string') throw new CallArgumentError('script_path must be a string.')
+    const trimmed = args.script_path.trim()
+    if (trimmed === '') throw new CallArgumentError('script_path must not be empty.')
+    scriptPath = trimmed
+  }
+
   return { command, scriptPath }
 }
 
@@ -566,11 +634,13 @@ function readSource(args) {
  * @returns an absolute Windows path.
  */
 function assertScript(script, cwd) {
-  const candidate = toWindowsPath(script)
-  const absolute = path.win32.isAbsolute(candidate)
-    ? path.win32.normalize(candidate)
-    : path.win32.resolve(cwd, candidate)
-  const stat = fs.statSync(absolute, { throwIfNoEntry: false })
+  const absolute = resolveWindowsPath(script, cwd, 'script_path')
+  let stat
+  try {
+    stat = fs.statSync(absolute, { throwIfNoEntry: false })
+  } catch (error) {
+    throw new CallArgumentError(`script_path is not accessible: ${absolute} (${errorMessage(error)})`)
+  }
   if (stat === undefined) throw new CallArgumentError(`script_path is not an existing file: ${absolute}`)
   if (!stat.isFile()) throw new CallArgumentError(`script_path is not a file: ${absolute}`)
   return absolute
@@ -587,16 +657,24 @@ function toBashPath(file) {
 }
 
 /**
- * Refuse to run outside full access. This bundle does not ship a sandbox shim, so
- * running anyway would silently bypass the session's confinement.
+ * Refuse to run outside full access (fail-closed). This bundle does not ship a
+ * sandbox shim, so running without verified full access would silently bypass
+ * the session's confinement.
  * @param ctx - plugin context.
  * @param exec - tool run context.
  */
 function refuseUnlessFullAccess(ctx, exec) {
-  const policy = ctx.get('sandboxPolicy')?.resolve({ session: exec.agent?.session })
-  if (policy === undefined || policy.mode === FULL_ACCESS) return
+  const service = ctx.get('sandboxPolicy')
+  if (typeof service?.resolve !== 'function') {
+    throw new UnavailableError(
+      `this tool runs only in ${FULL_ACCESS}; the host sandboxPolicy service is unavailable, so full access cannot be verified.`,
+    )
+  }
+  const policy = service.resolve({ session: exec.agent?.session })
+  if (policy?.mode === FULL_ACCESS) return
+  const mode = typeof policy?.mode === 'string' && policy.mode !== '' ? `"${policy.mode}"` : 'unknown'
   throw new UnavailableError(
-    `this tool runs only in ${FULL_ACCESS}; the session sandbox is "${policy.mode}".`,
+    `this tool runs only in ${FULL_ACCESS}; the session sandbox is ${mode}.`,
   )
 }
 
@@ -623,8 +701,16 @@ async function sessionDirectory(ctx, exec) {
  * @returns the canonical result value.
  */
 async function spawnBash(ctx, argv, cwd, timeoutMs, exec) {
-  const timeout = AbortSignal.timeout(timeoutMs)
-  const signal = exec.signal === undefined ? timeout : AbortSignal.any([exec.signal, timeout])
+  const timeoutController = new AbortController()
+  let timeoutFired = false
+  const timer = setTimeout(() => {
+    timeoutFired = true
+    timeoutController.abort()
+  }, timeoutMs)
+  timer.unref?.()
+  const signal = exec.signal === undefined
+    ? timeoutController.signal
+    : AbortSignal.any([exec.signal, timeoutController.signal])
 
   let handle
   try {
@@ -641,6 +727,7 @@ async function spawnBash(ctx, argv, cwd, timeoutMs, exec) {
       env: SHELL_ENV,
     })
   } catch (error) {
+    clearTimeout(timer)
     return failure(refusal('SPAWN_FAILED', `cannot start bash: ${errorMessage(error)}`, {
       retry: 'never',
       nextAction: 'bash could not be started; this is an installation or bashPath problem, not a command problem.',
@@ -653,39 +740,66 @@ async function spawnBash(ctx, argv, cwd, timeoutMs, exec) {
     outcome = await handle.done
   } catch (error) {
     engineError = errorMessage(error)
+  } finally {
+    clearTimeout(timer)
   }
 
-  const timedOut = timeout.aborted && exec.signal?.aborted !== true
+  const exitCode = typeof outcome?.exitCode === 'number' ? outcome.exitCode : null
+  const exitSignal = typeof outcome?.signal === 'string' && outcome.signal !== '' ? outcome.signal : null
+  const cancelledByCaller = exec.signal?.aborted === true
+  const timedOut = timeoutFired && !cancelledByCaller
+
+  const stdoutRead = readStream(handle.collected?.stdout, 'stdout')
+  const stderrRead = readStream(handle.collected?.stderr, 'stderr')
+  const errorParts = [engineError, stdoutRead.error, stderrRead.error].filter(Boolean)
+  const combinedError = errorParts.join('; ')
+
+  let failurePayload
+  if (cancelledByCaller && (exitCode !== 0 || exitSignal !== null || combinedError !== '')) {
+    const detail = combinedError !== '' ? ` (${combinedError})` : ''
+    failurePayload = refusal('CANCELLED', `the call was cancelled while running.${detail}`, {
+      effectState: 'unknown',
+      retry: 'never',
+    })
+  } else if (combinedError !== '') {
+    failurePayload = refusal('SUBPROCESS_ERROR', combinedError, { effectState: 'unknown', retry: 'never' })
+  }
+
   return withStatus({
-    exitCode: typeof outcome?.exitCode === 'number' ? outcome.exitCode : null,
-    signal: typeof outcome?.signal === 'string' ? outcome.signal : null,
+    exitCode,
+    signal: exitSignal,
     timedOut,
     timeoutMs,
-    stdout: readStream(handle.collected?.stdout),
-    stderr: readStream(handle.collected?.stderr),
-    ...(engineError === undefined ? {} : {
-      failure: refusal('SUBPROCESS_ERROR', engineError, { effectState: 'unknown', retry: 'never' }),
-    }),
+    stdout: stdoutRead.stream,
+    stderr: stderrRead.stream,
+    ...(failurePayload === undefined ? {} : { failure: failurePayload }),
   })
 }
 
 /**
- * Read one collected stream.
+ * Read one collected stream, surfacing read exceptions instead of pretending
+ * the output was empty.
  * @param reader - collected output reader.
- * @returns `{ text, truncated, spillPath? }`.
+ * @param label - stream name (`stdout` or `stderr`).
+ * @returns `{ stream, error? }`.
  */
-function readStream(reader) {
+function readStream(reader, label) {
   let value
   try {
     value = reader?.readFrom?.(0)
-  } catch {
-    value = undefined
+  } catch (error) {
+    return {
+      stream: { text: '', truncated: false },
+      error: `${label} read failed: ${errorMessage(error)}`,
+    }
   }
-  if (value === undefined || value === null) return { text: '', truncated: false }
+  if (value === undefined || value === null) return { stream: { text: '', truncated: false } }
   return {
-    text: typeof value.text === 'string' ? value.text : '',
-    truncated: value.lossy === true,
-    ...(typeof value.spillPath === 'string' ? { spillPath: value.spillPath } : {}),
+    stream: {
+      text: typeof value.text === 'string' ? value.text : '',
+      truncated: value.lossy === true,
+      ...(typeof value.spillPath === 'string' ? { spillPath: value.spillPath } : {}),
+    },
   }
 }
 
@@ -781,8 +895,12 @@ function callTitle(args) {
   const command = typeof args?.command === 'string' ? args.command.trim() : ''
   const script = typeof args?.script_path === 'string' ? args.script_path.trim() : ''
   const raw = command !== '' ? command : script !== '' ? `bash ${script}` : ''
-  const firstLine = raw.split(/\r?\n/, 1)[0].trim()
-  return firstLine.length > 160 ? `${firstLine.slice(0, 157)}...` : firstLine
+  if (raw === '') return ''
+  const lines = raw.split(/\r?\n/)
+  const firstLine = lines[0].trim()
+  const hasMore = lines.slice(1).some(line => line.trim() !== '')
+  const titled = hasMore ? `${firstLine} ...` : firstLine
+  return titled.length > 160 ? `${titled.slice(0, 157)}...` : titled
 }
 
 /**
@@ -810,12 +928,12 @@ function presentCall(args) {
  * @returns the persisted presentation payload.
  */
 function presentationMeta(_args, value) {
-  return {
-    terminal: {
-      exitCode: typeof value?.exitCode === 'number' ? value.exitCode : null,
-      signal: typeof value?.signal === 'string' && value.signal !== '' ? value.signal : null,
-    },
+  const exitCode = typeof value?.exitCode === 'number' ? value.exitCode : null
+  const signal = typeof value?.signal === 'string' && value.signal !== '' ? value.signal : null
+  if (value?.timedOut === true && exitCode === 0) {
+    return { terminal: { exitCode: null, signal: signal ?? 'TIMEOUT' } }
   }
+  return { terminal: { exitCode, signal } }
 }
 
 /**
@@ -850,17 +968,13 @@ function guidance(toolName, settings) {
   const lines = [
     '### Shell choice on Windows',
     '',
-    `\`${toolName}\` runs GNU bash (Git Bash / MSYS2) over the Windows filesystem; \`pwsh\` runs PowerShell.`,
-    `- Prefer \`${toolName}\` for builds, tests, git, package managers, shell scripts, make, and POSIX CLI pipelines.`,
-    `- NEVER use \`${toolName}\` for file search, content search, or reading/editing files (\`find\`, \`ls\`, \`grep\`, \`rg\`, \`cat\`, \`head\`, \`tail\`, \`sed\`, \`awk\`, or \`>\`/heredoc writes—including compound \`;\`/\`&&\`/\`|\`/\`echo\` one-liners) when dedicated tools (\`glob\`, \`grep\`, \`read\`, \`edit\`, \`write\`) are available.`,
-    '- Use `pwsh` for Windows-native objects: registry, services, scheduled tasks, WMI/CIM, .NET APIs.',
-    `- Each \`${toolName}\` call is a fresh shell starting in the session workspace. Omit \`cd <workspace> &&\`; pass \`workdir\` only for another directory (accepts \`D:/repo\` or \`/d/repo\`).`,
-    '- Inside a command use MSYS paths (`/d/repo`); quote paths that contain spaces.',
-    `- Write quoting-heavy or long scripts to a file and pass \`script_path\`; heredocs, backslashes and nested quotes inside one \`command\` are where calls break.`,
-    '- Foreground only: no `run_in_background` and no job id, so a server or watcher holds the call until `timeoutMs`.',
-    '- Output is truncated automatically to its tail (with a spill path when available); do not pipe commands (especially builds, tests, or `git status`) into `head`/`tail`, because that hides non-zero exit codes and drops critical lines. Check the truncation note before parsing stdout as complete.',
-    '- `[exit code: N]` is the command result, not a tool failure; `[stderr]` is part of the output.',
-    '- A `[CODE; effects: ...; retry: ...]` line means bash produced no command result; read `effects` before retrying.',
+    `\`${toolName}\` runs GNU bash (Git Bash / MSYS2) over the Windows filesystem (\`danger-full-access\` sessions only); \`pwsh\` runs PowerShell.`,
+    `- Use \`${toolName}\` for builds, tests, git, package managers, shell scripts, make, and CLI tools; use \`pwsh\` for Windows-native objects (registry, services, scheduled tasks, WMI/CIM, .NET).`,
+    `- NEVER use \`${toolName}\` for file search, content search, or reading/editing/writing files (\`find\`, \`ls\`, \`grep\`, \`rg\`, \`cat\`, \`head\`, \`tail\`, \`sed\`, \`awk\`, or \`>\`/heredoc writes—including compound \`;\`/\`&&\`/\`|\`/\`echo\` one-liners) when dedicated tools (\`glob\`, \`grep\`, \`read\`, \`edit\`, \`write\`) are available.`,
+    `- Each \`${toolName}\` call starts in the session workspace. Omit \`cd <workspace> &&\`; pass \`workdir\` only for another directory.`,
+    '- Paths & MSYS gotchas: prefer relative paths or forward-slash Windows paths (`D:/repo`)—native Windows tools (`node`, `python`, etc.) do not understand `/d/repo` inside scripts or flags. Prefix `MSYS_NO_PATHCONV=1` when passing slash-prefixed flags to native binaries (e.g. `cmd /c`, `openssl -subj /CN=...`, `docker -v`).',
+    '- Do not pipe commands (especially builds, tests, or `git status`) into `head`/`tail`—that hides non-zero exit codes and drops critical lines; rely on automatic tail truncation and inspect `spillPath` via `read` when truncated.',
+    '- Use `script_path` for long or quoting-heavy scripts (heredocs, backslashes, nested quotes). Foreground only: no `run_in_background` or job id.',
   ]
   if (settings.extraGuidance !== '') lines.push('', settings.extraGuidance)
   return lines.join('\n')
@@ -874,9 +988,9 @@ function guidance(toolName, settings) {
  */
 function unavailable(error) {
   return [
-    '### bash is unavailable on this host',
+    `### ${TOOL_NAME} is unavailable on this host`,
     '',
-    `No Git Bash was found, so this bundle did not register \`bash\`: ${error}`,
+    `Git Bash is unavailable, so this bundle did not register \`${TOOL_NAME}\`: ${error}`,
     'Use `pwsh` for shell work, and do not describe bash commands as having run.',
   ].join('\n')
 }

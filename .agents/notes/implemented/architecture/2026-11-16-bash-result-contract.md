@@ -20,10 +20,10 @@ v0.1.0 的执行路径是对的，但「调用没有产生命令结果」这件�
    | code | effectState | retry | 触发点 |
    | --- | --- | --- | --- |
    | `INVALID_ARGUMENT` | none | after-input-change | 参数、workdir、脚本路径校验 |
-   | `CANCELLED` | none | never | 调用开始前信号已 abort |
-   | `EXECUTOR_UNAVAILABLE` | none | never | 非 `danger-full-access` 会话 |
+   | `CANCELLED` | none / unknown | never | 启动前取消为 `none`；运行中被取消且非干净退出时为 `unknown` |
+   | `EXECUTOR_UNAVAILABLE` | none | never | 非 `danger-full-access` 会话或宿主 `sandboxPolicy` 不可用（见 [边界与提示词加固](../bug-fix/2026-12-01-harden-win-bash-boundaries-and-prompts.md)） |
    | `SPAWN_FAILED` | none | never | `ctx.subprocess.spawn` 抛错 |
-   | `SUBPROCESS_ERROR` | unknown | never | `handle.done` 拒绝、输出流读不出来 |
+   | `SUBPROCESS_ERROR` | unknown | never | `handle.done` 拒绝、输出流读取抛错 |
    | `INTERNAL_ERROR` | unknown | never | 其余前置阶段的意外抛出 |
 
    渲染成一行 `[CODE; effects: <effectState>; retry: <retry>] <message> <nextAction>`。
