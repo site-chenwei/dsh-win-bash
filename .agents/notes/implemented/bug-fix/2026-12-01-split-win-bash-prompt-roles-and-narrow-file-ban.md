@@ -12,7 +12,8 @@ Status: implemented
 
 - **职责拆分**：工具 `description` 只写本工具契约（语法、工作目录、生命周期、输出截断、结果标记）；`guidance()` 只写 `win_bash` / `pwsh` / 专用文件工具之间怎么选、`danger-full-access` 限制与 MSYS 路径坑，不再重复工具契约。
 - **`cd` 禁令收敛到两处**：`DESCRIPTION` 工作目录条（带正反例）与 `parameters.command.description`；`workdir` 参数描述与 `guidance()` 不再提及。运行期 `[note: ...]` 软提醒保持不变。
-- **文件禁令收窄**：禁的是对文件的检索与读写（`find`、`ls`、`grep -r`、`rg`、`cat`、对文件用 `head`/`tail`/`sed`/`awk`、`> file`、`cat <<EOF > file`、`node -e`/`python -c` 文件读写）；显式放行过滤命令自身输出、日志重定向、喂给命令的 heredoc。
+- **文件禁令收窄**：按作用对象而非 flag 划界——禁 `find`、`ls`、`git ls-files`、对任何文件或目录用 `grep`/`rg`/`git grep`、文件列表接 `| grep`、对文件用 `cat`/`head`/`tail`/`sed`/`awk`、`> file`、`cat <<EOF > file`、`node -e`/`python -c` 文件读写；只放行输入不是文件或文件列表的输出过滤（`git log | grep fix`、`npm ls | grep x`）、日志重定向、喂给命令的 heredoc。只点名 `grep -r` 会让单文件 `grep -n foo a.js` 显得合规，泛写「过滤命令自身输出」会让 `git ls-files | grep` 借 git 用途过关，因此不用这两种写法。
+- **guidance 保留一句强禁令**：路由条写成「找文件、读改文件用专用工具；NEVER use `<tool>` for that（含 `git grep`、`git ls-files | grep`）」，不展开细节；`TOOL_BASH` 段对工具选择权重高，降成陈述句会削弱约束。
 - **用原因替代部分禁令**：`head`/`tail` 条改为说明「未开 pipefail 时管道退出码取最后一段，`npm test | tail` 会报 0」；前台条说明超时杀整个进程树，服务与 watcher 不会存活。
 - **补可执行信息**：`script_path` 参数描述在构造时插入 `os.tmpdir()`（正斜杠）示例路径；`timeoutMs` 参数描述提示长构建/测试调大。删除模型无法据此行动的 `Verify resolved targets before delete or move`。
 - **修复回退名**：`runCall` 与 `leadingCdNote` 接收注册名，提示文本不再硬编码 `win_bash`。
@@ -33,6 +34,6 @@ guidance 本来就在 `apply()` 动态生成，放那里零改签名。但 `scri
 
 ## Consequences
 
-- **收益**：`DESCRIPTION` 由 1815 字符降到 1314，guidance 去掉与工具契约重复的四条；禁令边界更清楚，临时脚本首次就能落在可用路径；回退名下软提醒名称正确。
+- **收益**：`DESCRIPTION` 由 1815 字符降到 1430，guidance 去掉与工具契约重复的四条；禁令边界更清楚，临时脚本首次就能落在可用路径；回退名下软提醒名称正确。
 - **代价**：放行清单让「重定向写文件」与「日志重定向」的边界依赖模型判断，仍属提示词引导而非硬拦截；`cd` 禁令出现次数减少，若实测回潮需回看 [禁用 Shell 文件操作](2026-12-01-forbid-shell-file-ops-in-win-bash-prompt.md) 中强化 `cd` 禁令的原始动机。
-- **验证**：`npm test` 断言 `DESCRIPTION` 保留跨包匹配字样与放行示例、guidance 不再出现 `cd <dir>`/`head`/`spillPath`/`script_path`/`Foreground`、`script_path` 描述含临时目录示例、回退名 `bash` 下软提醒使用 `bash`。未在真实 Windows + DSH 会话中观测模型行为变化。
+- **验证**：`npm test` 断言 `DESCRIPTION` 保留跨包匹配字样、按对象禁 `grep`/`rg`/`git grep` 且不再出现 `grep -r`、放行示例存在；guidance 含 `NEVER use <tool> for that` 且不再出现 `cd <dir>`/`head`/`spillPath`/`script_path`/`Foreground`；`script_path` 描述含临时目录示例；回退名 `bash` 下软提醒使用 `bash`。未在真实 Windows + DSH 会话中观测模型行为变化。

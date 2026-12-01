@@ -103,7 +103,7 @@ export const Config = {
 const DESCRIPTION = [
   'Run a command in GNU bash (Git Bash / MSYS2) on Windows and return stdout/stderr. Bash syntax, not PowerShell ($VAR, $(cmd), \'...\' quoting).',
   '- Working directory: every call is a fresh shell that starts in the session workspace. Run `git status`, NEVER `cd D:/repo && git status`; pass `workdir` to run elsewhere.',
-  '- NEVER use this tool for file search, content search, or reading/writing/editing files (find, ls, grep -r, rg, cat, head/tail/sed/awk on files, `> file`, `cat <<EOF > file`, node -e/python -c file I/O) when the glob, grep, read, edit, and write tools are available. Fine: filtering a command\'s own output (`git log | grep fix`), log redirects (`make > build.log 2>&1`), heredocs fed to a command (`git commit -F - <<\'EOF\'`).',
+  '- NEVER use this tool for file search, content search, or reading/writing/editing files when the glob, grep, read, edit, and write tools are available: no find, ls, `git ls-files`, grep/rg/`git grep` on any file or directory, file listings piped into grep, cat/head/tail/sed/awk on files, `> file`, `cat <<EOF > file`, or node -e/python -c file I/O. Fine: grep on output that is not a file or file list (`git log | grep fix`, `npm ls | grep x`), log redirects (`make > build.log 2>&1`), heredocs fed to a command (`git commit -F - <<\'EOF\'`).',
   '- Foreground only: when `timeoutMs` expires the whole process tree is killed, so servers and watchers started here do not survive the call.',
   '- Output: long stdout/stderr keeps its tail and reports a `spillPath`; read that file with the read tool. Do not pipe into head/tail: without pipefail a pipeline returns its last command\'s exit code, so `npm test | tail` reports 0 even when tests fail.',
   '- Results: `[exit code: N]` is the command\'s own result, not a tool failure. `[CODE; effects: ...; retry: ...]` means the command produced no result; check `effects` before retrying.',
@@ -1028,7 +1028,7 @@ function guidance(toolName, settings) {
     `\`${toolName}\` runs GNU bash (Git Bash / MSYS2) over the Windows filesystem, in \`danger-full-access\` sessions only; \`pwsh\` runs PowerShell.`,
     `- \`${toolName}\`: builds, tests, git, package managers, make, shell scripts, and other CLI tools.`,
     '- `pwsh`: Windows-native objects (registry, services, scheduled tasks, WMI/CIM, .NET), and any shell work outside `danger-full-access`.',
-    `- Finding, reading, and changing files: the glob, grep, read, edit, and write tools, not \`${toolName}\`.`,
+    `- Finding, reading, and changing files: the glob, grep, read, edit, and write tools. NEVER use \`${toolName}\` for that (including \`git grep\` or \`git ls-files | grep\`).`,
     '- MSYS paths: native Windows programs (`node`, `python`, `cmd`, etc.) do not understand `/d/repo`; pass relative paths or `D:/repo`, and quote paths with spaces. Prefix `MSYS_NO_PATHCONV=1` when passing slash-prefixed arguments to native binaries (`cmd /c`, `openssl -subj /CN=...`, `docker -v`).',
   ]
   if (settings.extraGuidance !== '') lines.push('', settings.extraGuidance)

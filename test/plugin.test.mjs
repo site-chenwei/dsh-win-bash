@@ -272,6 +272,9 @@ test('the definition exposes one model-facing text block', () => {
   assert.match(tool.description, /NEVER use this tool for file search/)
   assert.match(tool.description, /node -e\/python -c file I\/O/)
   assert.match(tool.description, /`git log \| grep fix`/)
+  assert.match(tool.description, /grep\/rg\/`git grep` on any file or directory/)
+  assert.match(tool.description, /file listings piped into grep/)
+  assert.doesNotMatch(tool.description, /grep -r/)
   assert.match(tool.description, /NEVER `cd D:\/repo && git status`/)
   assert.match(tool.description, /npm test \| tail/)
   assert.match(tool.description, /process tree is killed/)
@@ -355,7 +358,7 @@ test('apply registers the tool and publishes the guidance section', async () => 
   assert.equal(seen.sections[0].order, 1000)
   assert.equal(seen.sections[0].interpolate, false)
   assert.equal(seen.sections[0].text.includes('grep/sed/awk/find'), false)
-  assert.match(seen.sections[0].text, /the glob, grep, read, edit, and write tools, not `win_bash`/)
+  assert.match(seen.sections[0].text, /write tools\. NEVER use `win_bash` for that \(including `git grep`/)
   assert.match(seen.sections[0].text, /outside `danger-full-access`/)
   // Tool-local rules live in the description only; the section must not repeat them.
   assert.doesNotMatch(seen.sections[0].text, /cd <dir>|head|spillPath|script_path|Foreground/)
@@ -408,7 +411,7 @@ test('a taken win_bash name falls back to bash and the guidance follows it', asy
   assert.equal(seen.registrations.length, 1)
   assert.equal(seen.registrations[0].name, 'bash')
   assert.match(seen.sections[0].text, /`bash` runs GNU bash/)
-  assert.match(seen.sections[0].text, /write tools, not `bash`/)
+  assert.match(seen.sections[0].text, /NEVER use `bash` for that/)
 
   const tool = seen.registrations[0]
   const realStat = fs.statSync
