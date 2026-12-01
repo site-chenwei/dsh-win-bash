@@ -6,9 +6,15 @@ Status: implemented
 
 在 Windows 端挂载 `@chenwei116057/dsh-win-bash` 后，工具自身的 JSON Schema `DESCRIPTION` 与注册在 `order: 1000`（`TOOL_BASH`）的 `dsh-win-bash:guidance` 提示段均明确推荐将 `win_bash` 用于 `pipelines, grep/sed/awk/find`。在推理模型的工具选择注意力分布中，工具自身 Schema 描述与靠后的 `TOOL_BASH` 提示段权重高于顶部 `extraSystemPrompt`，导致即便外层启用了专用工具优先策略，模型仍高频把检索与读文件（如 `grep ...; echo ...; sed -n` 复合一行命令）发往 `win_bash`。
 
+此外，模型在使用 `win_bash` 执行合法的 `git` 或构建命令时，还习惯在开头拼接冗余的 `cd <workspace> &&`（导致 `ask` 审批模式下前缀放行规则失效），并在命令末尾接 `| head -20` / `| tail`——在默认未开 `pipefail` 的 bash 中会静默吞掉上游命令的非零退出码，同时截断 `git status`、构建或测试的关键行，使本已自带 64KB 自动截断与 `spillPath` 的工具反而丢失关键状态。
+
 ## Decision
 
-在 `dsh-win-bash` 的 `DESCRIPTION` 与 `guidance()` 中移除对 `grep/sed/awk/find` 的正向推荐，改为聚焦构建、测试、git、包管理、Shell 脚本与 POSIX CLI 管道，并同步增加显式反向禁令：当会话存在 `glob`、`grep`、`read`、`edit`、`write` 等专用工具时，禁止使用 `win_bash` 执行 `find`、`ls`、`grep`、`rg`、`cat`、`head`、`tail`、`sed`、`awk` 或 `>`/heredoc 写文件（含以 `;`、`&&`、`|`、`echo` 拼接的复合查看命令）。
+在 `dsh-win-bash` 的 `DESCRIPTION` 与 `guidance()` 中做三项同步收紧（保持未发版的 `0.2.4`）：
+
+1. 移除对 `grep/sed/awk/find` 的正向推荐，改为聚焦构建、测试、git、包管理、Shell 脚本与 POSIX CLI 管道，并同步增加显式反向禁令：当会话存在 `glob`、`grep`、`read`、`edit`、`write` 等专用工具时，禁止使用 `win_bash` 执行 `find`、`ls`、`grep`、`rg`、`cat`、`head`、`tail`、`sed`、`awk` 或 `>`/heredoc 写文件（含以 `;`、`&&`、`|`、`echo` 拼接的复合查看命令）。
+2. 明确每次调用默认已在会话工作区启动，省略 `cd <workspace> &&`，仅在需要切换至其他目录时传 `workdir`。
+3. 明确依赖工具自带的末尾截断与 `spillPath` 机制，禁止将命令（尤其是构建、测试或 `git status`）通过管道送入 `head`/`tail`，以免掩盖失败退出码并截断关键输出。
 
 ## Alternatives considered
 
@@ -19,6 +25,10 @@ Status: implemented
 ### Why not 在 `win_bash` 执行入口做运行期命令正则拦截？
 
 运行期解析 `command` 并直接拒绝纯 `grep`/`find` 调用能达到 100% 强制约束。但 Shell 语法包含管道、变量、脚本文件（`script_path`）及合法构建脚本中夹带 `grep`/`sed` 的场景，静态命令识别极易误伤正常流水线任务，并破坏现有工具最小化执行契约，因此不在本包引入硬拦截。
+
+### Why not 默认在 `bash -c` 中开启 `set -o pipefail`？
+
+在子进程启动前强制加上 `set -o pipefail` 可以防止 `cmd | head` 静默吞掉上游命令的失败退出码。但对合法使用管道只读前几行结果的命令（上游写入端因管道提前关闭收到 `SIGPIPE` 返回退出码 `141`），`pipefail` 会将其误判为整条命令失败（`status: 'failed'`），破坏正常 Unix 管道语义，因此不启用 `pipefail`，而是在提示词中禁止对构建/测试/`git status` 接 `head`/`tail`。
 
 ## Consequences
 

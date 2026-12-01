@@ -267,6 +267,8 @@ test('the definition exposes one model-facing text block', () => {
   assert.equal(tool.name, 'win_bash')
   assert.equal(tool.description.includes('grep/sed/awk/find'), false)
   assert.match(tool.description, /NEVER use it for file search/)
+  assert.match(tool.description, /omit `cd <workspace> &&`/)
+  assert.match(tool.description, /do not pipe commands.*into head or tail/)
   assert.equal(typeof tool.parameters.properties.command, 'object')
   const blocks = tool.output.render({}, {
     status: 'completed',
@@ -345,6 +347,8 @@ test('apply registers the tool and publishes the guidance section', async () => 
   assert.equal(seen.sections[0].interpolate, false)
   assert.equal(seen.sections[0].text.includes('grep/sed/awk/find'), false)
   assert.match(seen.sections[0].text, /NEVER use `win_bash` for file search/)
+  assert.match(seen.sections[0].text, /Omit `cd <workspace> &&`/)
+  assert.match(seen.sections[0].text, /do not pipe commands.*into `head`\/`tail`/)
   assert.match(seen.sections[0].text, /script_path/)
   assert.match(seen.sections[0].text, /Foreground only/)
 })
