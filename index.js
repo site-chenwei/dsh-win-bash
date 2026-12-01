@@ -96,7 +96,7 @@ export const Config = {
 
 /**
  * Tool-local contract: syntax, working directory, lifetime, output, results.
- * Routing between bash, pwsh and the file tools lives in `guidance()` only.
+ * Routing between bash and the file tools lives in `guidance()` only.
  * Keep the phrase `NEVER use this tool for file search`: dsh-default-overrides'
  * `discourageShellFileOps` matches it to skip appending its own broader ban.
  */
@@ -1023,12 +1023,11 @@ function presentResult(_args, result) {
  */
 function guidance(toolName, settings) {
   const lines = [
-    '### Shell choice on Windows',
+    `### \`${toolName}\` on Windows`,
     '',
-    `ALWAYS prefer \`${toolName}\` over \`pwsh\` for shell commands in \`danger-full-access\` sessions. \`${toolName}\` runs GNU bash (Git Bash / MSYS2) over the Windows filesystem.`,
-    `- Default (\`${toolName}\`): use \`${toolName}\` for all general CLI work — builds, tests, git, package managers, make, shell scripts, and other command-line tools. Do NOT fall back to \`pwsh\` for these.`,
-    `- Exceptions (\`pwsh\` only): use \`pwsh\` ONLY for Windows-native objects (registry, services, scheduled tasks, WMI/CIM, .NET), or any shell work outside \`danger-full-access\` (e.g. when \`${toolName}\` returns \`EXECUTOR_UNAVAILABLE\`).`,
-    `- Finding, reading, and changing files: the glob, grep, read, edit, and write tools. NEVER use \`${toolName}\` for that (including \`ls\`, \`find\`, \`git grep\`, or \`git ls-files | grep\`).`,
+    `\`${toolName}\` runs GNU bash (Git Bash / MSYS2) over the Windows filesystem, in \`danger-full-access\` sessions only.`,
+    `- Use \`${toolName}\` for builds, tests, git, package managers, make, shell scripts, and other CLI tools.`,
+    `- Finding, reading, and changing files: use the glob, grep, read, edit, and write tools. NEVER use \`${toolName}\` for that (including \`ls\`, \`find\`, \`grep\`, \`rg\`, \`git grep\`, \`git ls-files | grep\`, \`cat\`/\`sed\`/\`awk\`, or \`node -e\`/\`python -c\` file I/O).`,
     '- MSYS paths: native Windows programs (`node`, `python`, `cmd`, etc.) do not understand `/d/repo`; pass relative paths or `D:/repo`, and quote paths with spaces. Prefix `MSYS_NO_PATHCONV=1` when passing slash-prefixed arguments to native binaries (`cmd /c`, `openssl -subj /CN=...`, `docker -v`).',
   ]
   if (settings.extraGuidance !== '') lines.push('', settings.extraGuidance)

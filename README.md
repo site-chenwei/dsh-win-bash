@@ -68,7 +68,7 @@ dsh-win-bash: registered "win_bash" -> C:\Program Files\Git\bin\bash.exe (well-k
 
 - 每次调用是一个新 shell，默认直接在会话工作区启动，严禁在 `command` 开头拼接 `cd <目录> &&` 或 `cd <目录>;`；切换目录用 `workdir` 参数。若仍以 `cd <目录> &&` / `;` 开头，命令照常执行但会在输出末尾附带非阻塞 `[note: ...]` 提醒以纠正后续轮次。
 - 仅用于构建、测试、git、包管理、Shell 脚本等 CLI 任务；**禁止**在存在 `glob`、`grep`、`read`、`edit`、`write` 时用它做文件检索、内容检索或读写文件（`find`/`ls`/`git ls-files`、对任何文件或目录用 `grep`/`rg`/`git grep`、文件列表接 `| grep`、对文件用 `cat`/`head`/`tail`/`sed`/`awk`、`> file`/`cat <<EOF > file` 或 `node -e`/`python -c` 文件读写）。对非文件、非文件列表的命令输出做过滤（`git log | grep fix`、`npm ls | grep x`）、日志重定向（`make > build.log 2>&1`）、喂给命令的 heredoc（`git commit -F - <<'EOF'`）不在禁止之列。
-- 提示词分工：工具 `description` 与参数描述只写本工具契约（语法、工作目录、生命周期、输出、结果标记）；`dsh-win-bash:guidance` 段只写 bash / pwsh / 专用文件工具之间怎么选与 MSYS 路径坑，不重复工具契约。
+- 提示词分工：工具 `description` 与参数描述只写本工具契约（语法、工作目录、生命周期、输出、结果标记）；`dsh-win-bash:guidance` 段只写 `win_bash` 适用范围、与专用文件工具的分工及 MSYS 路径坑，不再包含与 `pwsh` 的优先级对比，也不重复工具契约。
 - 路径优先用相对路径或正斜杠 Windows 路径（`D:/repo`），因为原生 Windows CLI（`node`、`python` 等）不识别 `/d/repo`；向原生程序传 `/` 开头参数时按需加 `MSYS_NO_PATHCONV=1`。
 - `workdir` 与 `script_path` 均接受 `D:/repo`、`/d/repo`、`/cygdrive/d/repo`、UNC 路径；相对路径分别按会话工作区与 `workdir` 解析。**无盘符的 `/tmp`、盘符相对路径 `D:child` 会被拒绝**，否则会静默落到别的盘上执行。
 - `command` 与 `script_path` 二选一。命令行超过 30000 字符会提示改用 `script_path`（Windows 命令行上限 32767）；脚本较长或含 heredoc、反斜杠、嵌套引号、非 ASCII 时，先用 `write` 落盘到仓库外的临时目录（参数描述会给出本机 `os.tmpdir()` 示例路径）再传 `script_path`。
