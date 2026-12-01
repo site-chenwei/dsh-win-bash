@@ -268,12 +268,17 @@ test('the definition exposes one model-facing text block', () => {
   const tool = createDefinition(stubContext('danger-full-access'), BASH, SETTINGS)
   assert.equal(tool.name, 'win_bash')
   assert.equal(tool.description.includes('grep/sed/awk/find'), false)
-  assert.match(tool.description, /NEVER use it for file search/)
+  // dsh-default-overrides' discourageShellFileOps keys on this phrase to avoid a second, broader ban.
+  assert.match(tool.description, /NEVER use this tool for file search/)
   assert.match(tool.description, /node -e\/python -c file I\/O/)
-  assert.match(tool.description, /temp file outside the repo/)
-  assert.match(tool.description, /NEVER prefix `command` with `cd <dir> &&`/)
-  assert.match(tool.description, /do not pipe commands.*into head or tail/)
+  assert.match(tool.description, /`git log \| grep fix`/)
+  assert.match(tool.description, /NEVER `cd D:\/repo && git status`/)
+  assert.match(tool.description, /npm test \| tail/)
+  assert.match(tool.description, /process tree is killed/)
   assert.match(tool.parameters.properties.command.description, /NEVER start with `cd <dir> &&`/)
+  assert.doesNotMatch(tool.parameters.properties.workdir.description, /cd /)
+  assert.match(tool.parameters.properties.script_path.description, /outside the repo, e\.g\. \S+\/dsh-run\.sh/)
+  assert.match(tool.parameters.properties.timeoutMs.description, /Raise it for long builds/)
   const blocks = tool.output.render({}, {
     status: 'completed',
     exitCode: 0,
@@ -350,13 +355,10 @@ test('apply registers the tool and publishes the guidance section', async () => 
   assert.equal(seen.sections[0].order, 1000)
   assert.equal(seen.sections[0].interpolate, false)
   assert.equal(seen.sections[0].text.includes('grep/sed/awk/find'), false)
-  assert.match(seen.sections[0].text, /NEVER use `win_bash` for file search/)
-  assert.match(seen.sections[0].text, /`node -e`\/`python -c` file I\/O/)
-  assert.match(seen.sections[0].text, /temp file outside the repo/)
-  assert.match(seen.sections[0].text, /NEVER prefix `command` with `cd <dir> &&`/)
-  assert.match(seen.sections[0].text, /Do not pipe commands.*into `head`\/`tail`/)
-  assert.match(seen.sections[0].text, /script_path/)
-  assert.match(seen.sections[0].text, /Foreground only/)
+  assert.match(seen.sections[0].text, /the glob, grep, read, edit, and write tools, not `win_bash`/)
+  assert.match(seen.sections[0].text, /outside `danger-full-access`/)
+  // Tool-local rules live in the description only; the section must not repeat them.
+  assert.doesNotMatch(seen.sections[0].text, /cd <dir>|head|spillPath|script_path|Foreground/)
 })
 
 test('an unusable bashPath publishes why bash is missing instead of staying silent', async () => {
@@ -406,7 +408,18 @@ test('a taken win_bash name falls back to bash and the guidance follows it', asy
   assert.equal(seen.registrations.length, 1)
   assert.equal(seen.registrations[0].name, 'bash')
   assert.match(seen.sections[0].text, /`bash` runs GNU bash/)
-  assert.match(seen.sections[0].text, /NEVER use `bash` for file search/)
+  assert.match(seen.sections[0].text, /write tools, not `bash`/)
+
+  const tool = seen.registrations[0]
+  const realStat = fs.statSync
+  fs.statSync = () => ({ isDirectory: () => true, isFile: () => true })
+  try {
+    const result = await createDefinition(stubContext('danger-full-access', () => handleFor({ exitCode: 0, signal: null })), BASH, SETTINGS, tool.name)
+      .execute({ command: 'cd C:/ws && git status' }, { signal: SIGNAL, agent: {} })
+    assert.match(result.note, /— bash already runs in C:\\ws/)
+  } finally {
+    fs.statSync = realStat
+  }
 })
 
 test('the config schema accepts the documented shape and names typos', () => {

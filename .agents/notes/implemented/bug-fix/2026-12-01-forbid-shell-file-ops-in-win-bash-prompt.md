@@ -38,6 +38,7 @@ Status: implemented
 
 - **收益**：消除 `win_bash` 说明书与专用工具策略之间的正面冲突，从源头减少模型误用 `win_bash` 执行文件检索与复合只读脚本的倾向。
 - **代价与限制**：提示词约束仍属模型侧引导，无法像运行期拦截那样做到 100% 硬阻断；同时已安装旧版 `<= 0.2.3` 的环境需升级本包，或配合 `dsh-default-overrides` 的 `discourageShellFileOps` 选项做兼容清洗。
+- **后续部分取代**：禁令范围（放行管道过滤、日志重定向、喂给命令的 heredoc）与提示词分工已由 [拆分提示词职责并收窄文件禁令](2026-12-01-split-win-bash-prompt-roles-and-narrow-file-ban.md) 调整；本篇的问题背景与否决的运行期拦截、`pipefail` 方案仍然成立。
 
 ## Verification
 
