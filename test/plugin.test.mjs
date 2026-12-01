@@ -358,6 +358,9 @@ test('apply registers the tool and publishes the guidance section', async () => 
   assert.equal(seen.sections[0].order, 1000)
   assert.equal(seen.sections[0].interpolate, false)
   assert.equal(seen.sections[0].text.includes('grep/sed/awk/find'), false)
+  assert.match(seen.sections[0].text, /ALWAYS prefer `win_bash` over `pwsh`/)
+  assert.match(seen.sections[0].text, /Do NOT fall back to `pwsh`/)
+  assert.match(seen.sections[0].text, /use `pwsh` ONLY for/)
   assert.match(seen.sections[0].text, /write tools\. NEVER use `win_bash` for that \(including `git grep`/)
   assert.match(seen.sections[0].text, /outside `danger-full-access`/)
   // Tool-local rules live in the description only; the section must not repeat them.
@@ -410,6 +413,7 @@ test('a taken win_bash name falls back to bash and the guidance follows it', asy
 
   assert.equal(seen.registrations.length, 1)
   assert.equal(seen.registrations[0].name, 'bash')
+  assert.match(seen.sections[0].text, /ALWAYS prefer `bash` over `pwsh`/)
   assert.match(seen.sections[0].text, /`bash` runs GNU bash/)
   assert.match(seen.sections[0].text, /NEVER use `bash` for that/)
 

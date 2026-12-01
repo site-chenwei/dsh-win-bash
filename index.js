@@ -1025,9 +1025,9 @@ function guidance(toolName, settings) {
   const lines = [
     '### Shell choice on Windows',
     '',
-    `\`${toolName}\` runs GNU bash (Git Bash / MSYS2) over the Windows filesystem, in \`danger-full-access\` sessions only; \`pwsh\` runs PowerShell.`,
-    `- \`${toolName}\`: builds, tests, git, package managers, make, shell scripts, and other CLI tools.`,
-    '- `pwsh`: Windows-native objects (registry, services, scheduled tasks, WMI/CIM, .NET), and any shell work outside `danger-full-access`.',
+    `ALWAYS prefer \`${toolName}\` over \`pwsh\` for shell commands in \`danger-full-access\` sessions. \`${toolName}\` runs GNU bash (Git Bash / MSYS2) over the Windows filesystem.`,
+    `- Default (\`${toolName}\`): use \`${toolName}\` for all general CLI work — builds, tests, git, package managers, make, shell scripts, and other command-line tools. Do NOT fall back to \`pwsh\` for these.`,
+    `- Exceptions (\`pwsh\` only): use \`pwsh\` ONLY for Windows-native objects (registry, services, scheduled tasks, WMI/CIM, .NET), or any shell work outside \`danger-full-access\` (e.g. when \`${toolName}\` returns \`EXECUTOR_UNAVAILABLE\`).`,
     `- Finding, reading, and changing files: the glob, grep, read, edit, and write tools. NEVER use \`${toolName}\` for that (including \`git grep\` or \`git ls-files | grep\`).`,
     '- MSYS paths: native Windows programs (`node`, `python`, `cmd`, etc.) do not understand `/d/repo`; pass relative paths or `D:/repo`, and quote paths with spaces. Prefix `MSYS_NO_PATHCONV=1` when passing slash-prefixed arguments to native binaries (`cmd /c`, `openssl -subj /CN=...`, `docker -v`).',
   ]
