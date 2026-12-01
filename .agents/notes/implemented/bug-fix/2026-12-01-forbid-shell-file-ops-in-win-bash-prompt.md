@@ -12,7 +12,7 @@ Status: implemented
 
 在 `dsh-win-bash` 的 `DESCRIPTION` 与 `guidance()` 中做三项同步收紧（保持未发版的 `0.2.4`）：
 
-1. 移除对 `grep/sed/awk/find` 的正向推荐，改为聚焦构建、测试、git、包管理、Shell 脚本与 POSIX CLI 管道，并同步增加显式反向禁令：当会话存在 `glob`、`grep`、`read`、`edit`、`write` 等专用工具时，禁止使用 `win_bash` 执行 `find`、`ls`、`grep`、`rg`、`cat`、`head`、`tail`、`sed`、`awk` 或 `>`/heredoc 写文件（含以 `;`、`&&`、`|`、`echo` 拼接的复合查看命令）。
+1. 移除对 `grep/sed/awk/find` 的正向推荐，改为聚焦构建、测试、git、包管理、Shell 脚本等 CLI 工具，并同步增加显式反向禁令：当会话存在 `glob`、`grep`、`read`、`edit`、`write` 等专用工具时，禁止使用 `win_bash` 执行 `find`、`ls`、`grep`、`rg`、`cat`、`head`、`tail`、`sed`、`awk`、`>`/heredoc 或 `node -e`/`python -c` 文件读写绕路（含以 `;`、`&&`、`|`、`echo` 拼接的复合查看命令）；同时明确需要落盘 `script_path` 临时脚本时应写到仓库外的临时文件（或用完清理），避免污染工作区。
 2. 将禁止 `cd <dir> &&` 提升至 `parameters.command.description`、`DESCRIPTION` 与 `guidance()` 的强禁令及正反例（同时在 `parameters.workdir.description` 呼应），并在 `OUTPUT_SCHEMA` 增加可选 `note` 字段：当 `command` 仍以 `cd <dir> &&` / `;` / 换行开头（排除 `~`、变量展开及多目录切换链）时照常执行，在 `renderResult` 末尾附带非阻塞 `[note: ...]` 软提醒以打破多轮上下文模仿。
 3. 明确依赖工具自带的末尾截断与 `spillPath` 机制，禁止将命令（尤其是构建、测试或 `git status`）通过管道送入 `head`/`tail`，以免掩盖失败退出码并截断关键输出。
 

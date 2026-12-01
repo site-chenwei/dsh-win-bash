@@ -96,9 +96,9 @@ export const Config = {
 const DESCRIPTION = [
   'Run a command in GNU bash (Git Bash / MSYS2) on Windows and return stdout/stderr. Not PowerShell: use bash syntax ($VAR, $(cmd), quoting, redirects).',
   '- Use for: builds, tests, git, package managers, shell scripts, make, and CLI tools. Use pwsh for Windows-native objects (registry, services, scheduled tasks, WMI/CIM, .NET).',
-  '- NEVER use it for file search, content search, or reading/editing/writing files (no find, ls, grep, rg, cat, head, tail, sed, awk, or >/heredoc writes—including compound ;/&&/|/echo one-liners) when dedicated tools (glob, grep, read, edit, write) are available.',
+  '- NEVER use it for file search, content search, or reading/editing/writing files (no find, ls, grep, rg, cat, head, tail, sed, awk, >/heredoc, or node -e/python -c file I/O—including compound ;/&&/|/echo one-liners) when dedicated tools (glob, grep, read, edit, write) are available.',
   '- Working directory & paths: already starts in the session workspace (each call is an independent shell). NEVER prefix `command` with `cd <dir> &&` or `cd <dir>;` (e.g. run `git status`, not `cd D:/repo && git status`); pass `workdir` only when targeting another directory. Prefer relative paths or forward-slash Windows paths (`D:/repo`); quote paths with spaces. Verify resolved targets before delete or move.',
-  '- Long or quoting-heavy scripts (heredocs, backslashes, nested quotes, non-ASCII): write to a file and pass `script_path`.',
+  '- Long or quoting-heavy scripts (heredocs, backslashes, nested quotes, non-ASCII): write to a temp file outside the repo (or remove it afterwards) and pass `script_path`.',
   '- Execution & output: foreground only (no `run_in_background` or job id; servers/watchers hold until `timeoutMs`). Long output auto-truncates to its tail with a spill file path—do not pipe commands (especially builds, tests, or `git status`) into head or tail, which hides failing exit codes and drops critical lines. When truncated, inspect `spillPath` via `read` before treating output as complete.',
   '- Results & policy: `[exit code: N]` is a command result, not a tool failure; `[CODE; effects: ...; retry: ...]` means no command result exists (check `effects` before retrying). Runs in `danger-full-access` sessions only.',
 ].join('\n')
@@ -1018,11 +1018,11 @@ function guidance(toolName, settings) {
     '',
     `\`${toolName}\` runs GNU bash (Git Bash / MSYS2) over the Windows filesystem (\`danger-full-access\` sessions only); \`pwsh\` runs PowerShell.`,
     `- Use \`${toolName}\` for builds, tests, git, package managers, shell scripts, make, and CLI tools; use \`pwsh\` for Windows-native objects (registry, services, scheduled tasks, WMI/CIM, .NET).`,
-    `- NEVER use \`${toolName}\` for file search, content search, or reading/editing/writing files (\`find\`, \`ls\`, \`grep\`, \`rg\`, \`cat\`, \`head\`, \`tail\`, \`sed\`, \`awk\`, or \`>\`/heredoc writes—including compound \`;\`/\`&&\`/\`|\`/\`echo\` one-liners) when dedicated tools (\`glob\`, \`grep\`, \`read\`, \`edit\`, \`write\`) are available.`,
+    `- NEVER use \`${toolName}\` for file search, content search, or reading/editing/writing files (\`find\`, \`ls\`, \`grep\`, \`rg\`, \`cat\`, \`head\`, \`tail\`, \`sed\`, \`awk\`, \`>\`/heredoc, or \`node -e\`/\`python -c\` file I/O—including compound \`;\`/\`&&\`/\`|\`/\`echo\` one-liners) when dedicated tools (\`glob\`, \`grep\`, \`read\`, \`edit\`, \`write\`) are available.`,
     `- Working directory: \`${toolName}\` already starts in the session workspace (independent shell per call). NEVER prefix \`command\` with \`cd <dir> &&\` or \`cd <dir>;\` (run \`git status\`, not \`cd D:/repo && git status\`); pass \`workdir\` only for another directory.`,
     '- Paths & MSYS gotchas: prefer relative paths or forward-slash Windows paths (`D:/repo`)—native Windows tools (`node`, `python`, etc.) do not understand `/d/repo` inside scripts or flags. Prefix `MSYS_NO_PATHCONV=1` when passing slash-prefixed flags to native binaries (e.g. `cmd /c`, `openssl -subj /CN=...`, `docker -v`).',
     '- Do not pipe commands (especially builds, tests, or `git status`) into `head`/`tail`—that hides non-zero exit codes and drops critical lines; rely on automatic tail truncation and inspect `spillPath` via `read` when truncated.',
-    '- Use `script_path` for long or quoting-heavy scripts (heredocs, backslashes, nested quotes). Foreground only: no `run_in_background` or job id.',
+    '- Use `script_path` for long or quoting-heavy scripts (heredocs, backslashes, nested quotes): write to a temp file outside the repo (or remove it afterwards). Foreground only: no `run_in_background` or job id.',
   ]
   if (settings.extraGuidance !== '') lines.push('', settings.extraGuidance)
   return lines.join('\n')

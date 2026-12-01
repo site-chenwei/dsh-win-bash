@@ -67,10 +67,10 @@ dsh-win-bash: registered "win_bash" -> C:\Program Files\Git\bin\bash.exe (well-k
 ## 工具行为
 
 - 每次调用是一个新 shell，默认直接在会话工作区启动，严禁在 `command` 开头拼接 `cd <目录> &&` 或 `cd <目录>;`；切换目录用 `workdir` 参数。若仍以 `cd <目录> &&` / `;` 开头，命令照常执行但会在输出末尾附带非阻塞 `[note: ...]` 提醒以纠正后续轮次。
-- 仅用于构建、测试、git、包管理、Shell 脚本等 CLI 任务；**禁止**在存在 `glob`、`grep`、`read`、`edit`、`write` 时用它做文件检索、内容检索或读写文件（包括组合 `find`/`ls`/`grep`/`rg`/`cat`/`head`/`tail`/`sed`/`awk` 的单行命令）。
+- 仅用于构建、测试、git、包管理、Shell 脚本等 CLI 任务；**禁止**在存在 `glob`、`grep`、`read`、`edit`、`write` 时用它做文件检索、内容检索或读写文件（包括组合 `find`/`ls`/`grep`/`rg`/`cat`/`head`/`tail`/`sed`/`awk`/`>`/`heredoc` 或 `node -e`/`python -c` 文件读写）。
 - 路径优先用相对路径或正斜杠 Windows 路径（`D:/repo`），因为原生 Windows CLI（`node`、`python` 等）不识别 `/d/repo`；向原生程序传 `/` 开头参数时按需加 `MSYS_NO_PATHCONV=1`。
 - `workdir` 与 `script_path` 均接受 `D:/repo`、`/d/repo`、`/cygdrive/d/repo`、UNC 路径；相对路径分别按会话工作区与 `workdir` 解析。**无盘符的 `/tmp`、盘符相对路径 `D:child` 会被拒绝**，否则会静默落到别的盘上执行。
-- `command` 与 `script_path` 二选一。命令行超过 30000 字符会提示改用 `script_path`（Windows 命令行上限 32767）；脚本较长或含 heredoc、反斜杠、嵌套引号、非 ASCII 时，先用 `write` 落盘再传 `script_path`。
+- `command` 与 `script_path` 二选一。命令行超过 30000 字符会提示改用 `script_path`（Windows 命令行上限 32767）；脚本较长或含 heredoc、反斜杠、嵌套引号、非 ASCII 时，先用 `write` 落盘到仓库外的临时目录（或用完删除）再传 `script_path`。
 - **未知参数及错误类型直接拒绝**并列出可接受的参数名。宿主对普通 tool definition 只校验 `output.schema`，不校验 `parameters`，未声明的键会被静默丢弃——`run_in_background` 被吞掉就等于前台跑满整个超时，所以这里自己拦（`run_in_background`、`sandbox_permissions`、`justification` 另有专门提示）。
 - 输出：stdout 原样，stderr 单独一段；超过 64KB 自动截断为尾部片段并给出 `spillPath`（截断时可用 `read` 查看），不要把构建/测试/`git status` 管道送入 `head`/`tail`，否则会掩盖上游失败退出码并丢掉关键行。退出码以 `[exit code: N]` 结尾，非零不算工具失败。
 - `status` 只在干净退出（exit code 0、无超时、无信号、无引擎错误）时是 `completed`，其余都是 `failed`——超时也会让 exit code 0 的调用算 `failed`。
