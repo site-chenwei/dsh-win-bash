@@ -361,7 +361,7 @@ test('apply registers the tool and publishes the guidance section', async () => 
   assert.match(seen.sections[0].text, /ALWAYS prefer `win_bash` over `pwsh`/)
   assert.match(seen.sections[0].text, /Do NOT fall back to `pwsh`/)
   assert.match(seen.sections[0].text, /use `pwsh` ONLY for/)
-  assert.match(seen.sections[0].text, /write tools\. NEVER use `win_bash` for that \(including `git grep`/)
+  assert.match(seen.sections[0].text, /write tools\. NEVER use `win_bash` for that \(including `ls`, `find`, `git grep`, or `git ls-files \| grep`\)/)
   assert.match(seen.sections[0].text, /outside `danger-full-access`/)
   // Tool-local rules live in the description only; the section must not repeat them.
   assert.doesNotMatch(seen.sections[0].text, /cd <dir>|head|spillPath|script_path|Foreground/)
