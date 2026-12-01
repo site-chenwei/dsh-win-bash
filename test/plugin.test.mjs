@@ -265,6 +265,8 @@ test('the terminal card carries the command, its description and the exit status
 test('the definition exposes one model-facing text block', () => {
   const tool = createDefinition(stubContext('danger-full-access'), BASH, SETTINGS)
   assert.equal(tool.name, 'win_bash')
+  assert.equal(tool.description.includes('grep/sed/awk/find'), false)
+  assert.match(tool.description, /NEVER use it for file search/)
   assert.equal(typeof tool.parameters.properties.command, 'object')
   const blocks = tool.output.render({}, {
     status: 'completed',
@@ -341,6 +343,8 @@ test('apply registers the tool and publishes the guidance section', async () => 
   assert.equal(seen.sections[0].name, 'dsh-win-bash:guidance')
   assert.equal(seen.sections[0].order, 1000)
   assert.equal(seen.sections[0].interpolate, false)
+  assert.equal(seen.sections[0].text.includes('grep/sed/awk/find'), false)
+  assert.match(seen.sections[0].text, /NEVER use `win_bash` for file search/)
   assert.match(seen.sections[0].text, /script_path/)
   assert.match(seen.sections[0].text, /Foreground only/)
 })
@@ -392,6 +396,7 @@ test('a taken win_bash name falls back to bash and the guidance follows it', asy
   assert.equal(seen.registrations.length, 1)
   assert.equal(seen.registrations[0].name, 'bash')
   assert.match(seen.sections[0].text, /`bash` runs GNU bash/)
+  assert.match(seen.sections[0].text, /NEVER use `bash` for file search/)
 })
 
 test('the config schema accepts the documented shape and names typos', () => {
